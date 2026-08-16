@@ -1,0 +1,851 @@
+import { createHash, randomUUID, scryptSync } from "node:crypto";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
+import { basename, dirname, resolve } from "node:path";
+
+type SqliteStatement = { get: () => unknown; run: (...params: unknown[]) => unknown };
+type SqliteDatabase = { exec: (sql: string) => void; prepare: (sql: string) => SqliteStatement; close: () => void };
+const require = createRequire(import.meta.url);
+const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => SqliteDatabase };
+
+export type Role = "admin" | "cashier" | "waiter" | "kitchen" | "courier";
+export type Station = "kitchen" | "bar";
+export type OrderStatus = "pending" | "preparing" | "ready" | "delivered" | "cancelled";
+export type PaymentMethod = "cash" | "card" | "transfer" | "mixed";
+export type PaymentAllocation = { method: Exclude<PaymentMethod, "mixed">; amount: number; label?: string };
+export type BusinessProfile = "taqueria" | "cafe" | "restaurant" | "bar";
+export type BusinessFeatures = { tables: boolean; delivery: boolean; pickup: boolean; kitchenStation: boolean; barStation: boolean };
+export type BusinessSettings = { businessName: string; taxRate: number; currency: string; deliveryFee: number; profile: BusinessProfile; features: BusinessFeatures; setupCompleted: boolean; ticketDisclaimer: string; lanAddress: string };
+
+export type Employee = {
+  id: string;
+  name: string;
+  role: Role;
+  pinHash: string;
+  active: boolean;
+  hourlyRate: number;
+};
+
+export type Product = {
+  id: string;
+  sku: string;
+  name: string;
+  type: "sellable" | "ingredient";
+  category: string;
+  price: number;
+  cost: number;
+  stock: number;
+  minStock: number;
+  station: Station;
+  active: boolean;
+  emoji: string;
+  recipe: Array<{ ingredientId: string; qty: number }>;
+};
+
+export type RestaurantTable = {
+  id: string;
+  name: string;
+  zone: "Salón" | "Terraza" | "Barra" | "Bar";
+  capacity: number;
+  openedAt: string | null;
+};
+
+export type OrderItem = {
+  productId: string;
+  name: string;
+  qty: number;
+  price: number;
+  cost: number;
+  note?: string;
+};
+
+export type Order = {
+  id: string;
+  code: string;
+  groupId: string;
+  origin: "direct" | "table" | "delivery" | "pickup";
+  station: Station;
+  status: OrderStatus;
+  tableId: string | null;
+  tableName: string | null;
+  deliveryId: string | null;
+  customerName: string;
+  note: string;
+  items: OrderItem[];
+  createdAt: string;
+  createdBy: string;
+  paymentStatus: "unpaid" | "paid";
+  paymentMethod: PaymentMethod | null;
+  paidAt: string | null;
+};
+
+export type Delivery = {
+  id: string;
+  code: string;
+  type: "delivery" | "pickup";
+  customerName: string;
+  phone: string;
+  address: string;
+  status: "received" | "preparing" | "ready" | "on_route" | "delivered" | "cancelled";
+  courierId: string | null;
+  createdAt: string;
+  fee: number;
+  paymentStatus: "unpaid" | "paid";
+  paymentMethod: PaymentMethod | null;
+};
+
+export type Sale = {
+  id: string;
+  code: string;
+  orderIds: string[];
+  total: number;
+  subtotal: number;
+  tax: number;
+  cost: number;
+  paymentMethod: PaymentMethod;
+  payments: PaymentAllocation[];
+  createdAt: string;
+  employeeId: string;
+};
+
+export type Shift = {
+  id: string;
+  code: string;
+  openedBy: string;
+  openedAt: string;
+  openingFloat: number;
+  status: "open" | "closed";
+  closedAt: string | null;
+  countedCash: number | null;
+  difference: number | null;
+};
+
+export type CashMovement = {
+  id: string;
+  shiftId: string;
+  type: "in" | "out";
+  amount: number;
+  reason: string;
+  createdAt: string;
+  employeeId: string;
+};
+
+export type InventoryMovement = {
+  id: string;
+  productId: string;
+  productName: string;
+  type: "in" | "out" | "sale" | "adjustment";
+  qty: number;
+  reason: string;
+  createdAt: string;
+  employeeId: string;
+  resultingStock: number;
+};
+
+export type Attendance = {
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  checkIn: string;
+  checkOut: string | null;
+};
+
+export type AuditEntry = {
+  id: string;
+  createdAt: string;
+  actor: string;
+  event: string;
+  detail: string;
+};
+
+type Data = {
+  settings: BusinessSettings;
+  employees: Employee[];
+  products: Product[];
+  tables: RestaurantTable[];
+  orders: Order[];
+  deliveries: Delivery[];
+  sales: Sale[];
+  shifts: Shift[];
+  cashMovements: CashMovement[];
+  inventoryMovements: InventoryMovement[];
+  attendance: Attendance[];
+  audit: AuditEntry[];
+  counters: Record<string, number>;
+};
+
+export type LocalSession = {
+  token: string;
+  employee: Omit<Employee, "pinHash">;
+};
+
+export type CreateOrderInput = {
+  origin: "direct" | "table" | "delivery" | "pickup";
+  tableId?: string;
+  customerName?: string;
+  phone?: string;
+  address?: string;
+  note?: string;
+  items: Array<{ productId: string; qty: number; note?: string }>;
+  paymentMethod?: PaymentMethod;
+};
+
+const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+const now = () => new Date().toISOString();
+const profileDefaults: Record<BusinessProfile, { label: string; features: BusinessFeatures }> = {
+  taqueria: { label: "Taquería / comida rápida", features: { tables: false, delivery: true, pickup: true, kitchenStation: true, barStation: false } },
+  cafe: { label: "Cafetería", features: { tables: true, delivery: true, pickup: true, kitchenStation: true, barStation: true } },
+  restaurant: { label: "Restaurante con mesas", features: { tables: true, delivery: true, pickup: true, kitchenStation: true, barStation: true } },
+  bar: { label: "Bar", features: { tables: true, delivery: false, pickup: false, kitchenStation: false, barStation: true } },
+};
+const defaultBusinessSettings: BusinessSettings = { businessName: "UastasiProject POS", taxRate: 0.16, currency: "$", deliveryFee: 0, profile: "restaurant", features: profileDefaults.restaurant.features, setupCompleted: false, ticketDisclaimer: "Comprobante operativo no fiscal", lanAddress: "" };
+
+const profileTableLayout: Record<BusinessProfile, Array<[string, RestaurantTable["zone"], number]>> = {
+  taqueria: [],
+  cafe: [["Mesa 1", "Salón", 2], ["Mesa 2", "Salón", 2], ["Mesa 3", "Salón", 4], ["Barra 1", "Barra", 2], ["Terraza 1", "Terraza", 2]],
+  restaurant: [["Mesa 1", "Salón", 4], ["Mesa 2", "Salón", 2], ["Mesa 3", "Salón", 4], ["Mesa 4", "Salón", 6], ["Terraza 1", "Terraza", 4], ["Terraza 2", "Terraza", 2], ["Barra 1", "Barra", 2], ["Barra 2", "Barra", 3], ["Bar 1", "Bar", 2]],
+  bar: [["Mesa 1", "Salón", 4], ["Mesa 2", "Salón", 4], ["Barra 1", "Barra", 2], ["Barra 2", "Barra", 2], ["Bar 1", "Bar", 3], ["Bar 2", "Bar", 3]],
+};
+
+function tablesForProfile(profile: BusinessProfile) {
+  return profileTableLayout[profile].map(([name, zone, capacity], index) => ({ id: `${profile}-table-${index + 1}`, name, zone, capacity, openedAt: null }));
+}
+
+export function hashPin(pin: string) {
+  return `scrypt:${scryptSync(pin, "uastasi-local-pos:v2", 32).toString("hex")}`;
+}
+
+function legacyHashPin(pin: string) {
+  return createHash("sha256").update(`uastasi-local-pos:${pin}`).digest("hex");
+}
+
+function seedData(): Data {
+  const bootstrapPin = process.env.UASTASI_INITIAL_ADMIN_PIN || (process.env.NODE_ENV === "production" ? undefined : "1234");
+  if (!/^\d{4}$/.test(bootstrapPin || "")) throw new Error("Define UASTASI_INITIAL_ADMIN_PIN con cuatro dígitos seguros antes de crear una instalación nueva.");
+  const employees: Employee[] = [
+    { id: "emp-admin", name: "Administrador inicial", role: "admin", pinHash: hashPin(bootstrapPin as string), active: true, hourlyRate: 0 },
+  ];
+  const productSeed: Array<[string, string, string, number, number, number, number, Station, string]> = [
+    ["ENT-001", "Ensalada César", "Entradas", 8.5, 3.2, 25, 8, "kitchen", "🥗"],
+    ["ENT-002", "Sopa de Tomate", "Entradas", 6, 2, 30, 10, "kitchen", "🍲"],
+    ["PLA-001", "Hamburguesa Clásica", "Platos fuertes", 12, 4.5, 30, 10, "kitchen", "🍔"],
+    ["PLA-002", "Pizza Margarita", "Platos fuertes", 14, 5, 20, 8, "kitchen", "🍕"],
+    ["PLA-003", "Pasta Boloñesa", "Platos fuertes", 13.5, 4.8, 22, 8, "kitchen", "🍝"],
+    ["BEB-001", "Limonada", "Bebidas", 3, 0.8, 45, 15, "bar", "🍋"],
+    ["BEB-002", "Café helado", "Bebidas", 4, 1, 35, 10, "bar", "☕"],
+    ["BEB-003", "Cerveza artesanal", "Bebidas", 5.5, 2.2, 24, 12, "bar", "🍺"],
+    ["POS-001", "Pastel de chocolate", "Postres", 6, 2.2, 16, 6, "kitchen", "🍰"],
+  ];
+  const sellableProducts: Product[] = productSeed.map(([sku, name, category, price, cost, stock, minStock, station, emoji]) => ({
+    id: `prd-${sku.toLowerCase()}`,
+    sku,
+    name,
+    type: "sellable",
+    category,
+    price,
+    cost,
+    stock,
+    minStock,
+    station,
+    active: true,
+    emoji,
+    recipe: [],
+  }));
+  const ingredients: Product[] = [
+    { id: "ing-brioche", sku: "ING-001", name: "Pan brioche", type: "ingredient", category: "Insumos", price: 0, cost: 0.45, stock: 120, minStock: 24, station: "kitchen", active: true, emoji: "🥖", recipe: [] },
+    { id: "ing-beef", sku: "ING-002", name: "Carne de res 150g", type: "ingredient", category: "Insumos", price: 0, cost: 1.8, stock: 80, minStock: 20, station: "kitchen", active: true, emoji: "🥩", recipe: [] },
+    { id: "ing-coffee", sku: "ING-003", name: "Café molido", type: "ingredient", category: "Insumos", price: 0, cost: 0.28, stock: 95, minStock: 18, station: "bar", active: true, emoji: "☕", recipe: [] },
+  ];
+  sellableProducts.find(product => product.sku === "PLA-001")!.recipe = [{ ingredientId: "ing-brioche", qty: 1 }, { ingredientId: "ing-beef", qty: 1 }];
+  sellableProducts.find(product => product.sku === "BEB-002")!.recipe = [{ ingredientId: "ing-coffee", qty: 1 }];
+  const products = [...sellableProducts, ...ingredients];
+  const tables = tablesForProfile("restaurant");
+  const inventoryMovements = products.map(product => ({
+    id: randomUUID(), productId: product.id, productName: product.name, type: "in" as const, qty: product.stock,
+    reason: "Stock inicial", createdAt: now(), employeeId: "system", resultingStock: product.stock,
+  }));
+  return {
+    settings: { ...defaultBusinessSettings, features: { ...defaultBusinessSettings.features } },
+    employees, products, tables, orders: [], deliveries: [], sales: [], shifts: [], cashMovements: [], inventoryMovements, attendance: [], audit: [],
+    counters: { order: 0, delivery: 0, sale: 0, shift: 0 },
+  };
+}
+
+function rolePermissions(role: Role) {
+  const all = ["pos", "tables", "kds", "delivery", "cash", "products", "inventory", "personal", "reports", "admin"];
+  const permissions: Record<Role, string[]> = {
+    admin: all,
+    cashier: ["pos", "tables", "delivery", "cash", "reports"],
+    waiter: ["pos", "tables"],
+    kitchen: ["kds"],
+    courier: ["delivery"],
+  };
+  return permissions[role];
+}
+
+export class LocalPosStore {
+  private data: Data = seedData();
+  private sessions = new Map<string, string>();
+  private readonly dataPath: string;
+  private readonly legacyJsonPath: string;
+  private db: SqliteDatabase | null = null;
+  private readonly startedAt = now();
+  private connectedStations = 0;
+  private serverPort = 3000;
+
+  constructor(dataPath = process.env.POS_DATA_FILE || resolve(process.cwd(), "data", "uastasi-pos.local.db")) {
+    this.dataPath = dataPath.endsWith(".json") ? dataPath.replace(/\.json$/i, ".db") : dataPath;
+    this.legacyJsonPath = dataPath.endsWith(".json") ? dataPath : this.dataPath.replace(/\.db$/i, ".json");
+  }
+
+  initialize() {
+    this.openDatabase();
+    const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
+    if (saved?.payload) {
+      try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); return; } catch { /* Se crea una base nueva sin destruir la copia previa. */ }
+    }
+    this.data = this.loadLegacyJson() || seedData();
+    if (existsSync(this.legacyJsonPath)) this.audit("Sistema", "MIGRACIÓN", "Datos migrados desde el archivo JSON local a SQLite.");
+    this.persist();
+  }
+
+  private persist() {
+    if (!this.db) this.openDatabase();
+    this.db!.exec("BEGIN IMMEDIATE");
+    try {
+      this.db!.prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updatedAt = excluded.updatedAt").run(JSON.stringify(this.data), now());
+      this.db!.exec("COMMIT");
+    } catch (error) {
+      this.db!.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  private openDatabase() {
+    mkdirSync(dirname(this.dataPath), { recursive: true });
+    this.db = new DatabaseSync(this.dataPath);
+    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
+    this.db.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+  }
+
+  private loadLegacyJson(): Data | null {
+    if (!existsSync(this.legacyJsonPath)) return null;
+    try {
+      const parsed = JSON.parse(readFileSync(this.legacyJsonPath, "utf8")) as Data;
+      return parsed?.employees?.length && parsed?.products?.length ? this.normalizeData(parsed) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private normalizeData(parsed: Data): Data {
+    parsed.products = parsed.products.map(product => ({ ...product, type: product.type || "sellable", recipe: product.recipe || [] }));
+    parsed.sales = parsed.sales.map(sale => ({ ...sale, payments: sale.payments?.length ? sale.payments : [{ method: sale.paymentMethod === "mixed" ? "cash" : sale.paymentMethod, amount: sale.total }] }));
+    const profile = (parsed.settings?.profile || "restaurant") as BusinessProfile;
+    parsed.settings = { ...defaultBusinessSettings, ...parsed.settings, profile, features: { ...profileDefaults[profile].features, ...parsed.settings?.features } };
+    parsed.counters = { order: 0, delivery: 0, sale: 0, shift: 0, ...parsed.counters };
+    return parsed;
+  }
+
+  private audit(actor: string, event: string, detail: string) {
+    this.data.audit.unshift({ id: randomUUID(), createdAt: now(), actor, event, detail });
+    this.data.audit = this.data.audit.slice(0, 500);
+  }
+
+  private nextCode(key: "order" | "delivery" | "sale" | "shift", prefix: string) {
+    this.data.counters[key] = (this.data.counters[key] || 0) + 1;
+    return `${prefix}-${String(this.data.counters[key]).padStart(5, "0")}`;
+  }
+
+  private employee(employeeId: string) {
+    const employee = this.data.employees.find(item => item.id === employeeId && item.active);
+    if (!employee) throw new Error("La sesión ya no corresponde a un empleado activo.");
+    return employee;
+  }
+
+  private hasRole(employeeId: string, roles: Role[], allowDuringSetup = false) {
+    const employee = this.employee(employeeId);
+    if (!this.data.settings.setupCompleted && !allowDuringSetup) throw new Error("Completa la activación inicial antes de operar el POS.");
+    if (!roles.includes(employee.role)) throw new Error("No tienes permiso para esta operación.");
+    return employee;
+  }
+
+  private checkIn(employee: Employee) {
+    const existing = this.data.attendance.find(entry => entry.employeeId === employee.id && !entry.checkOut);
+    if (existing) return;
+    this.data.attendance.unshift({ id: randomUUID(), employeeId: employee.id, employeeName: employee.name, checkIn: now(), checkOut: null });
+    this.audit(employee.name, "ASISTENCIA", "Inicio de turno automático");
+  }
+
+  private checkOut(employeeId: string) {
+    const attendance = this.data.attendance.find(entry => entry.employeeId === employeeId && !entry.checkOut);
+    if (attendance) attendance.checkOut = now();
+  }
+
+  authenticate(pin: string): LocalSession {
+    if (!/^\d{4}$/.test(pin)) throw new Error("El PIN debe tener cuatro dígitos.");
+    const employee = this.data.employees.find(item => item.active && (item.pinHash === hashPin(pin) || item.pinHash === legacyHashPin(pin)));
+    if (!employee) throw new Error("PIN inválido o empleado inactivo.");
+    if (!this.data.settings.setupCompleted && employee.role !== "admin") throw new Error("La instalación inicial debe completarse con el administrador antes de abrir estaciones.");
+    if (!employee.pinHash.startsWith("scrypt:")) {
+      employee.pinHash = hashPin(pin);
+      this.audit(employee.name, "SEGURIDAD", "Actualizó el PIN local a la protección vigente.");
+    }
+    const token = randomUUID();
+    this.sessions.set(token, employee.id);
+    this.checkIn(employee);
+    this.audit(employee.name, "ACCESO", "Inicio de sesión por PIN");
+    this.persist();
+    const { pinHash: _pinHash, ...publicEmployee } = employee;
+    return { token, employee: publicEmployee };
+  }
+
+  resume(token: string): LocalSession {
+    const employeeId = this.sessions.get(token);
+    if (!employeeId) throw new Error("La sesión local ya no está disponible. Ingresa tu PIN nuevamente.");
+    const employee = this.employee(employeeId);
+    const { pinHash: _pinHash, ...publicEmployee } = employee;
+    return { token, employee: publicEmployee };
+  }
+
+  logout(token: string) {
+    const employeeId = this.sessions.get(token);
+    if (!employeeId) return;
+    const employee = this.employee(employeeId);
+    this.checkOut(employeeId);
+    this.audit(employee.name, "ACCESO", "Cierre de sesión y cierre de turno");
+    this.sessions.delete(token);
+    this.persist();
+  }
+
+  getEmployeeFromToken(token: string) {
+    const employeeId = this.sessions.get(token);
+    if (!employeeId) throw new Error("Sesión local inválida.");
+    return this.employee(employeeId);
+  }
+
+  setConnectedStations(count: number) {
+    this.connectedStations = Math.max(0, Number(count) || 0);
+  }
+
+  setServerPort(port: number) {
+    this.serverPort = Math.max(1, Math.floor(Number(port) || 3000));
+  }
+
+  createBackup(employeeId: string) {
+    const actor = this.hasRole(employeeId, ["admin"]);
+    if (!this.db) throw new Error("La base local todavía no está disponible.");
+    const backupDirectory = resolve(dirname(this.dataPath), "backups");
+    mkdirSync(backupDirectory, { recursive: true });
+    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    const fileName = `uastasi-pos-${now().replace(/[:.]/g, "-")}.db`;
+    copyFileSync(this.dataPath, resolve(backupDirectory, fileName));
+    this.audit(actor.name, "RESPALDO", `Creó el respaldo ${fileName}.`);
+    this.persist();
+    return { fileName, createdAt: now() };
+  }
+
+  listBackups() {
+    const backupDirectory = resolve(dirname(this.dataPath), "backups");
+    if (!existsSync(backupDirectory)) return [];
+    return readdirSync(backupDirectory).filter(file => file.endsWith(".db")).map(fileName => {
+      const info = statSync(resolve(backupDirectory, fileName));
+      return { fileName, createdAt: info.mtime.toISOString(), size: info.size };
+    }).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  restoreBackup(employeeId: string, fileName: string) {
+    const actor = this.hasRole(employeeId, ["admin"]);
+    const safeFileName = basename(fileName);
+    if (!safeFileName.endsWith(".db") || safeFileName !== fileName) throw new Error("El respaldo seleccionado no es válido.");
+    const backupPath = resolve(dirname(this.dataPath), "backups", safeFileName);
+    if (!existsSync(backupPath)) throw new Error("El respaldo ya no está disponible.");
+    this.db?.close();
+    this.db = null;
+    copyFileSync(backupPath, this.dataPath);
+    this.openDatabase();
+    const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
+    if (!saved?.payload) throw new Error("El respaldo no contiene datos válidos.");
+    this.data = this.normalizeData(JSON.parse(saved.payload) as Data);
+    this.sessions.clear();
+    this.audit(actor.name, "RESTAURACIÓN", `Restauró el respaldo ${safeFileName}.`);
+    this.persist();
+    return this.publicState();
+  }
+
+  configureBusiness(employeeId: string, input: { businessName: string; profile: BusinessProfile; taxRate: number; deliveryFee: number; lanAddress?: string }) {
+    const actor = this.hasRole(employeeId, ["admin"], true);
+    if (!input.businessName?.trim()) throw new Error("Indica el nombre del negocio.");
+    if (!Object.prototype.hasOwnProperty.call(profileDefaults, input.profile)) throw new Error("Selecciona un perfil de negocio válido.");
+    const taxRate = Number(input.taxRate);
+    const deliveryFee = Number(input.deliveryFee);
+    if (!Number.isFinite(taxRate) || taxRate < 0 || taxRate > 1) throw new Error("La tasa de impuesto no es válida.");
+    if (!Number.isFinite(deliveryFee) || deliveryFee < 0) throw new Error("La tarifa de delivery no es válida.");
+    const pendingOrders = this.data.orders.some(order => order.paymentStatus === "unpaid" && order.status !== "cancelled");
+    if (pendingOrders && input.profile !== this.data.settings.profile) throw new Error("Cierra o cobra las comandas pendientes antes de cambiar el perfil de negocio.");
+    const preset = profileDefaults[input.profile];
+    this.data.tables = tablesForProfile(input.profile);
+    this.data.settings = { ...this.data.settings, businessName: input.businessName.trim(), profile: input.profile, features: { ...preset.features }, taxRate, deliveryFee, lanAddress: input.lanAddress?.trim() || "", setupCompleted: true };
+    this.audit(actor.name, "CONFIGURACIÓN", `Aplicó el perfil ${preset.label}.`);
+    this.persist();
+    return this.data.settings;
+  }
+
+  completeInitialSetup(employeeId: string, input: { businessName: string; profile: BusinessProfile; taxRate: number; deliveryFee: number; lanAddress?: string; adminPin: string; staff: Array<{ name: string; role: "cashier" | "kitchen"; pin: string; hourlyRate?: number }> }) {
+    if (this.data.settings.setupCompleted) throw new Error("La instalación inicial ya fue completada.");
+    const admin = this.hasRole(employeeId, ["admin"], true);
+    if (!/^\d{4}$/.test(input.adminPin || "")) throw new Error("Define un PIN de administrador de cuatro dígitos.");
+    const staff = input.staff || [];
+    if (!staff.some(employee => employee.role === "cashier") || !staff.some(employee => employee.role === "kitchen")) throw new Error("Crea al menos un usuario de Caja y uno de Cocina para activar la operación.");
+    if (staff.some(employee => !employee.name?.trim() || !/^\d{4}$/.test(employee.pin || ""))) throw new Error("Cada integrante inicial debe tener nombre y PIN de cuatro dígitos.");
+    if (new Set(staff.map(employee => employee.pin)).size !== staff.length || staff.some(employee => employee.pin === input.adminPin)) throw new Error("Cada PIN inicial debe ser diferente.");
+    admin.pinHash = hashPin(input.adminPin);
+    const settings = this.configureBusiness(admin.id, input);
+    this.data.employees.push(...staff.map(employee => ({ id: randomUUID(), name: employee.name.trim(), role: employee.role, pinHash: hashPin(employee.pin), active: true, hourlyRate: Math.max(0, Number(employee.hourlyRate) || 0) })));
+    this.audit(admin.name, "SEGURIDAD", "Completó la instalación inicial y reemplazó el PIN temporal.");
+    this.persist();
+    return settings;
+  }
+
+  publicState() {
+    const publicEmployees = this.data.employees.map(({ pinHash: _pinHash, ...employee }) => employee);
+    const activeTableIds = new Set(this.data.orders.filter(order => order.tableId && order.status !== "cancelled" && order.paymentStatus === "unpaid").map(order => order.tableId));
+    const tables = this.data.tables.map(table => ({ ...table, status: activeTableIds.has(table.id) ? "occupied" as const : "free" as const }));
+    const reports = this.buildReports();
+    const openShift = this.data.shifts.find(shift => shift.status === "open") || null;
+    return {
+      settings: this.data.settings,
+      employees: publicEmployees,
+      permissions: Object.fromEntries((["admin", "cashier", "waiter", "kitchen", "courier"] as Role[]).map(role => [role, rolePermissions(role)])),
+      products: this.data.products,
+      tables,
+      orders: this.data.orders,
+      deliveries: this.data.deliveries,
+      sales: this.data.sales,
+      shifts: this.data.shifts,
+      cashMovements: this.data.cashMovements,
+      inventoryMovements: this.data.inventoryMovements.slice(0, 100),
+      attendance: this.data.attendance,
+      audit: this.data.audit.slice(0, 80),
+      reports,
+      openShift,
+      server: { startedAt: this.startedAt, connectedStations: this.connectedStations, port: this.serverPort, dataLocation: this.dataPath, ticketDisclaimer: this.data.settings.ticketDisclaimer, backups: this.listBackups() },
+      generatedAt: now(),
+    };
+  }
+
+  createOrder(employeeId: string, input: CreateOrderInput) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier", "waiter"]);
+    if (!input.items?.length) throw new Error("Agrega al menos un producto a la orden.");
+    if (input.origin === "table" && !this.data.settings.features.tables) throw new Error("El perfil actual no tiene mesas activas.");
+    if (input.origin === "delivery" && !this.data.settings.features.delivery) throw new Error("El perfil actual no tiene delivery activo.");
+    if (input.origin === "pickup" && !this.data.settings.features.pickup) throw new Error("El perfil actual no tiene retiro activo.");
+    if (["table", "delivery", "pickup"].includes(input.origin) && !input.customerName?.trim() && input.origin !== "table") throw new Error("Indica el nombre del cliente.");
+    let table: RestaurantTable | undefined;
+    if (input.origin === "table") {
+      table = this.data.tables.find(item => item.id === input.tableId);
+      if (!table) throw new Error("Selecciona una mesa válida.");
+      if (!table.openedAt) table.openedAt = now();
+    }
+    const normalizedItems = input.items.map(line => {
+      const product = this.data.products.find(item => item.id === line.productId && item.active && item.type === "sellable");
+      if (!product) throw new Error("Uno de los productos ya no está disponible para venta.");
+      const qty = Math.floor(Number(line.qty));
+      if (!Number.isFinite(qty) || qty < 1) throw new Error("La cantidad solicitada no es válida.");
+      if (product.stock < qty) throw new Error(`Stock insuficiente de ${product.name}.`);
+      return { product, qty, note: line.note?.trim() };
+    });
+    const needs = new Map<string, number>();
+    const ingredientNeeds = new Map<string, number>();
+    normalizedItems.forEach(line => {
+      needs.set(line.product.id, (needs.get(line.product.id) || 0) + line.qty);
+      line.product.recipe.forEach(recipeLine => {
+        ingredientNeeds.set(recipeLine.ingredientId, (ingredientNeeds.get(recipeLine.ingredientId) || 0) + recipeLine.qty * line.qty);
+      });
+    });
+    for (const [ingredientId, qty] of Array.from(ingredientNeeds.entries())) needs.set(ingredientId, (needs.get(ingredientId) || 0) + qty);
+    for (const [productId, qty] of Array.from(needs.entries())) {
+      const product = this.data.products.find(item => item.id === productId)!;
+      if (product.stock < qty) throw new Error(`Stock insuficiente de ${product.name}.`);
+    }
+    let delivery: Delivery | null = null;
+    if (input.origin === "delivery" || input.origin === "pickup") {
+      delivery = {
+        id: randomUUID(), code: this.nextCode("delivery", "DEL"), type: input.origin === "delivery" ? "delivery" : "pickup",
+        customerName: input.customerName!.trim(), phone: input.phone?.trim() || "Sin teléfono", address: input.address?.trim() || "Retiro en local",
+        status: "received", courierId: null, createdAt: now(), fee: input.origin === "delivery" ? this.data.settings.deliveryFee : 0,
+        paymentStatus: input.paymentMethod ? "paid" : "unpaid", paymentMethod: input.paymentMethod || null,
+      };
+      this.data.deliveries.unshift(delivery);
+    }
+    const groupId = randomUUID();
+    const groups = new Map<Station, OrderItem[]>();
+    normalizedItems.forEach(({ product, qty, note }) => {
+      const line: OrderItem = { productId: product.id, name: product.name, qty, price: product.price, cost: product.cost, note };
+      const destination: Station = !this.data.settings.features.barStation && product.station === "bar" ? "kitchen" : !this.data.settings.features.kitchenStation && product.station === "kitchen" ? "bar" : product.station;
+      const lines = groups.get(destination) || [];
+      lines.push(line);
+      groups.set(destination, lines);
+      product.stock -= qty;
+      this.data.inventoryMovements.unshift({
+        id: randomUUID(), productId: product.id, productName: product.name, type: "sale", qty: -qty, reason: "Orden enviada", createdAt: now(), employeeId,
+        resultingStock: product.stock,
+      });
+    });
+    for (const [ingredientId, qty] of Array.from(ingredientNeeds.entries())) {
+      const ingredient = this.data.products.find(product => product.id === ingredientId && product.type === "ingredient");
+      if (!ingredient) throw new Error("Una receta contiene un insumo que ya no está disponible.");
+      ingredient.stock -= qty;
+      this.data.inventoryMovements.unshift({ id: randomUUID(), productId: ingredient.id, productName: ingredient.name, type: "sale", qty: -qty, reason: "Consumo por receta", createdAt: now(), employeeId, resultingStock: ingredient.stock });
+    }
+    const orderIds: string[] = [];
+    for (const [station, items] of Array.from(groups.entries())) {
+      const order: Order = {
+        id: randomUUID(), code: this.nextCode("order", "ORD"), groupId, origin: input.origin, station, status: "pending",
+        tableId: table?.id || null, tableName: table?.name || null, deliveryId: delivery?.id || null,
+        customerName: input.customerName?.trim() || table?.name || "Mostrador", note: input.note?.trim() || "", items,
+        createdAt: now(), createdBy: actor.name, paymentStatus: input.paymentMethod ? "paid" : "unpaid", paymentMethod: input.paymentMethod || null, paidAt: input.paymentMethod ? now() : null,
+      };
+      this.data.orders.unshift(order);
+      orderIds.push(order.id);
+    }
+    if (input.paymentMethod) this.registerSale(actor, orderIds, input.paymentMethod, delivery?.fee || 0);
+    this.audit(actor.name, "ORDEN", `Creó ${orderIds.length} comanda(s) para ${input.origin}.`);
+    this.persist();
+    return { orderIds, deliveryId: delivery?.id || null };
+  }
+
+  updateOrderStatus(employeeId: string, orderId: string, status: OrderStatus) {
+    const actor = this.hasRole(employeeId, ["admin", "kitchen"]);
+    const order = this.data.orders.find(item => item.id === orderId);
+    if (!order) throw new Error("La comanda ya no existe.");
+    const allowed: Record<OrderStatus, OrderStatus[]> = { pending: ["preparing", "cancelled"], preparing: ["ready"], ready: ["delivered"], delivered: [], cancelled: [] };
+    if (!allowed[order.status].includes(status)) throw new Error("Ese cambio de estado no está permitido.");
+    order.status = status;
+    if (order.deliveryId) this.syncDeliveryFromOrders(order.deliveryId);
+    this.audit(actor.name, "KDS", `${order.code} cambió a ${status}.`);
+    this.persist();
+  }
+
+  updateDelivery(employeeId: string, deliveryId: string, input: { status?: Delivery["status"]; courierId?: string | null }) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier", "courier"]);
+    const delivery = this.data.deliveries.find(item => item.id === deliveryId);
+    if (!delivery) throw new Error("El pedido de reparto ya no existe.");
+    if (input.courierId !== undefined) {
+      if (input.courierId) this.hasRole(input.courierId, ["courier"]);
+      delivery.courierId = input.courierId;
+    }
+    if (input.status) {
+      const allowed: Record<Delivery["status"], Delivery["status"][]> = {
+        received: ["preparing", "cancelled"], preparing: ["ready", "cancelled"], ready: ["on_route", "cancelled"], on_route: ["delivered"], delivered: [], cancelled: [],
+      };
+      if (!allowed[delivery.status].includes(input.status)) throw new Error("Ese cambio de estado de reparto no está permitido.");
+      if (actor.role === "courier" && delivery.courierId !== actor.id) throw new Error("Solo puedes actualizar pedidos que te han sido asignados.");
+      delivery.status = input.status;
+    }
+    this.audit(actor.name, "DELIVERY", `${delivery.code} actualizado.`);
+    this.persist();
+  }
+
+  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[]) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier"]);
+    const orders = this.data.orders.filter(order => order.tableId === tableId && order.paymentStatus === "unpaid" && order.status !== "cancelled");
+    if (!orders.length) throw new Error("Esta mesa no tiene comandas pendientes de cobro.");
+    orders.forEach(order => { order.paymentStatus = "paid"; order.paymentMethod = paymentMethod; order.paidAt = now(); });
+    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, 0, payments);
+    const table = this.data.tables.find(item => item.id === tableId);
+    if (table) table.openedAt = null;
+    this.audit(actor.name, "COBRO", `Cobró la mesa ${table?.name || ""} con ${paymentMethod}.`);
+    this.persist();
+    return sale;
+  }
+
+  transferTable(employeeId: string, fromTableId: string, toTableId: string) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier", "waiter"]);
+    if (fromTableId === toTableId) throw new Error("Selecciona una mesa diferente para transferir la comanda.");
+    const source = this.data.tables.find(table => table.id === fromTableId);
+    const destination = this.data.tables.find(table => table.id === toTableId);
+    if (!source || !destination) throw new Error("La mesa de origen o destino ya no existe.");
+    const orders = this.data.orders.filter(order => order.tableId === source.id && order.paymentStatus === "unpaid" && order.status !== "cancelled");
+    if (!orders.length) throw new Error("La mesa de origen no tiene comandas pendientes.");
+    const destinationOrders = this.data.orders.filter(order => order.tableId === destination.id && order.paymentStatus === "unpaid" && order.status !== "cancelled");
+    if (destinationOrders.length) throw new Error("La mesa destino ya tiene una comanda activa. Cobra o usa una mesa libre.");
+    orders.forEach(order => { order.tableId = destination.id; order.tableName = destination.name; });
+    destination.openedAt = source.openedAt || now();
+    source.openedAt = null;
+    this.audit(actor.name, "MESA", `Transfirió ${orders.length} comanda(s) de ${source.name} a ${destination.name}.`);
+    this.persist();
+    return { fromTableId, toTableId, orderIds: orders.map(order => order.id) };
+  }
+
+  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[]) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier"]);
+    const delivery = this.data.deliveries.find(item => item.id === deliveryId);
+    if (!delivery) throw new Error("El pedido no existe.");
+    const orders = this.data.orders.filter(order => order.deliveryId === deliveryId && order.paymentStatus === "unpaid" && order.status !== "cancelled");
+    if (!orders.length) throw new Error("Este pedido no tiene saldo pendiente.");
+    orders.forEach(order => { order.paymentStatus = "paid"; order.paymentMethod = paymentMethod; order.paidAt = now(); });
+    delivery.paymentStatus = "paid";
+    delivery.paymentMethod = paymentMethod;
+    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, delivery.fee, payments);
+    this.audit(actor.name, "COBRO", `Cobró ${delivery.code} con ${paymentMethod}.`);
+    this.persist();
+    return sale;
+  }
+
+  private registerSale(actor: Employee, orderIds: string[], paymentMethod: PaymentMethod, serviceFee: number, suppliedPayments?: PaymentAllocation[]) {
+    const orders = this.data.orders.filter(order => orderIds.includes(order.id));
+    const subtotal = roundMoney(orders.reduce((total, order) => total + order.items.reduce((sum, item) => sum + item.price * item.qty, 0), 0) + serviceFee);
+    const tax = roundMoney(subtotal * this.data.settings.taxRate);
+    const cost = roundMoney(orders.reduce((total, order) => total + order.items.reduce((sum, item) => sum + item.cost * item.qty, 0), 0));
+    const total = roundMoney(subtotal + tax);
+    const payments = paymentMethod === "mixed" ? (suppliedPayments || []).map(payment => ({ method: payment.method, amount: roundMoney(Number(payment.amount)), label: payment.label?.trim() || undefined })).filter(payment => ["cash", "card", "transfer"].includes(payment.method) && payment.amount > 0) : [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amount: total }];
+    if (!payments.length || roundMoney(payments.reduce((sum, payment) => sum + payment.amount, 0)) !== total) throw new Error("El desglose de pago no coincide con el total de la venta.");
+    const sale: Sale = { id: randomUUID(), code: this.nextCode("sale", "VTA"), orderIds, subtotal, tax, cost, total, paymentMethod, payments, createdAt: now(), employeeId: actor.id };
+    this.data.sales.unshift(sale);
+    return sale;
+  }
+
+  openShift(employeeId: string, openingFloat: number) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier"]);
+    if (this.data.shifts.some(shift => shift.status === "open")) throw new Error("Ya existe una caja abierta.");
+    const amount = Number(openingFloat);
+    if (!Number.isFinite(amount) || amount < 0) throw new Error("El fondo inicial debe ser cero o mayor.");
+    const shift: Shift = { id: randomUUID(), code: this.nextCode("shift", "TUR"), openedBy: actor.id, openedAt: now(), openingFloat: roundMoney(amount), status: "open", closedAt: null, countedCash: null, difference: null };
+    this.data.shifts.unshift(shift);
+    this.audit(actor.name, "CAJA", `Abrió ${shift.code} con fondo ${amount}.`);
+    this.persist();
+    return shift;
+  }
+
+  addCashMovement(employeeId: string, input: { type: "in" | "out"; amount: number; reason: string }) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier"]);
+    const shift = this.data.shifts.find(item => item.status === "open");
+    if (!shift) throw new Error("Abre una caja antes de registrar movimientos.");
+    const amount = Number(input.amount);
+    if (!Number.isFinite(amount) || amount <= 0 || !input.reason?.trim()) throw new Error("Indica un importe y un motivo válidos.");
+    this.data.cashMovements.unshift({ id: randomUUID(), shiftId: shift.id, type: input.type, amount: roundMoney(amount), reason: input.reason.trim(), createdAt: now(), employeeId: actor.id });
+    this.audit(actor.name, "CAJA", `${input.type === "in" ? "Entrada" : "Salida"} de caja: ${amount}.`);
+    this.persist();
+  }
+
+  closeShift(employeeId: string, countedCash: number) {
+    const actor = this.hasRole(employeeId, ["admin", "cashier"]);
+    const shift = this.data.shifts.find(item => item.status === "open");
+    if (!shift) throw new Error("No hay una caja abierta.");
+    const counted = Number(countedCash);
+    if (!Number.isFinite(counted) || counted < 0) throw new Error("Ingresa el efectivo contado.");
+    const cashSales = this.data.sales.filter(sale => sale.createdAt >= shift.openedAt).reduce((total, sale) => total + sale.payments.filter(payment => payment.method === "cash").reduce((sum, payment) => sum + payment.amount, 0), 0);
+    const movements = this.data.cashMovements.filter(movement => movement.shiftId === shift.id);
+    const entries = movements.filter(movement => movement.type === "in").reduce((total, movement) => total + movement.amount, 0);
+    const exits = movements.filter(movement => movement.type === "out").reduce((total, movement) => total + movement.amount, 0);
+    const expected = roundMoney(shift.openingFloat + cashSales + entries - exits);
+    shift.status = "closed"; shift.closedAt = now(); shift.countedCash = roundMoney(counted); shift.difference = roundMoney(counted - expected);
+    this.audit(actor.name, "CAJA", `Cerró ${shift.code} con diferencia ${shift.difference}.`);
+    this.persist();
+    return { shift, expected };
+  }
+
+  saveProduct(employeeId: string, input: Partial<Product> & { id?: string }) {
+    const actor = this.hasRole(employeeId, ["admin"]);
+    const price = Number(input.price); const cost = Number(input.cost); const stock = Number(input.stock); const minStock = Number(input.minStock);
+    if (!input.name?.trim() || !input.category?.trim() || !input.sku?.trim() || !["kitchen", "bar"].includes(input.station || "") || !["sellable", "ingredient"].includes(input.type || "")) throw new Error("Completa nombre, SKU, tipo, categoría y estación.");
+    if (![price, cost, stock, minStock].every(Number.isFinite) || price < 0 || cost < 0 || stock < 0 || minStock < 0) throw new Error("Revisa los valores numéricos del producto.");
+    let product = input.id ? this.data.products.find(item => item.id === input.id) : undefined;
+    if (product) {
+      const previousStock = product.stock;
+      Object.assign(product, { ...input, type: input.type!, recipe: input.recipe || product.recipe || [], price: roundMoney(price), cost: roundMoney(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), active: input.active ?? true });
+      const stockChange = product.stock - previousStock;
+      if (stockChange !== 0) {
+        this.data.inventoryMovements.unshift({ id: randomUUID(), productId: product.id, productName: product.name, type: "adjustment", qty: stockChange, reason: "Edición de producto", createdAt: now(), employeeId: actor.id, resultingStock: product.stock });
+      }
+      this.audit(actor.name, "PRODUCTO", `Actualizó ${product.name}.`);
+    } else {
+      if (this.data.products.some(item => item.sku.toLowerCase() === input.sku!.trim().toLowerCase())) throw new Error("El SKU ya está en uso.");
+      product = { id: randomUUID(), sku: input.sku.trim(), name: input.name.trim(), type: input.type!, category: input.category.trim(), price: roundMoney(price), cost: roundMoney(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), station: input.station!, active: true, emoji: input.emoji?.trim() || "🍽️", recipe: input.recipe || [] };
+      this.data.products.unshift(product);
+      this.audit(actor.name, "PRODUCTO", `Creó ${product.name}.`);
+    }
+    this.persist();
+    return product;
+  }
+
+  saveRecipe(employeeId: string, productId: string, recipe: Array<{ ingredientId: string; qty: number }>) {
+    const actor = this.hasRole(employeeId, ["admin"]);
+    const product = this.data.products.find(item => item.id === productId && item.type === "sellable");
+    if (!product) throw new Error("Selecciona un producto vendible para definir la receta.");
+    const normalized = recipe.filter(item => item.ingredientId && Number(item.qty) > 0).map(item => ({ ingredientId: item.ingredientId, qty: Number(item.qty) }));
+    const totals = new Map<string, number>();
+    normalized.forEach(item => totals.set(item.ingredientId, (totals.get(item.ingredientId) || 0) + item.qty));
+    for (const [ingredientId, qty] of Array.from(totals.entries())) {
+      const ingredient = this.data.products.find(item => item.id === ingredientId && item.active && item.type === "ingredient");
+      if (!ingredient) throw new Error("La receta solo puede usar insumos activos.");
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error("La cantidad de cada insumo debe ser mayor a cero.");
+    }
+    product.recipe = Array.from(totals.entries()).map(([ingredientId, qty]) => ({ ingredientId, qty }));
+    this.audit(actor.name, "RECETA", `Actualizó la receta de ${product.name} con ${product.recipe.length} insumo(s).`);
+    this.persist();
+    return product;
+  }
+
+  adjustInventory(employeeId: string, productId: string, input: { qty: number; reason: string }) {
+    const actor = this.hasRole(employeeId, ["admin"]);
+    const product = this.data.products.find(item => item.id === productId);
+    if (!product) throw new Error("El producto no existe.");
+    const qty = Math.floor(Number(input.qty));
+    if (!Number.isFinite(qty) || qty === 0 || !input.reason?.trim()) throw new Error("Indica un ajuste y un motivo válidos.");
+    if (product.stock + qty < 0) throw new Error("El ajuste dejaría stock negativo.");
+    product.stock += qty;
+    this.data.inventoryMovements.unshift({ id: randomUUID(), productId: product.id, productName: product.name, type: qty > 0 ? "in" : "out", qty, reason: input.reason.trim(), createdAt: now(), employeeId: actor.id, resultingStock: product.stock });
+    this.audit(actor.name, "INVENTARIO", `Ajustó ${product.name} en ${qty}.`);
+    this.persist();
+  }
+
+  saveEmployee(employeeId: string, input: { id?: string; name: string; role: Role; hourlyRate: number; active?: boolean; pin?: string }) {
+    const actor = this.hasRole(employeeId, ["admin"]);
+    if (!input.name?.trim() || !["admin", "cashier", "waiter", "kitchen", "courier"].includes(input.role)) throw new Error("Indica un nombre y un rol válidos.");
+    const hourlyRate = Number(input.hourlyRate);
+    if (!Number.isFinite(hourlyRate) || hourlyRate < 0) throw new Error("La tarifa por hora no es válida.");
+    if (input.pin && !/^\d{4}$/.test(input.pin)) throw new Error("El PIN debe tener cuatro dígitos.");
+    const current = input.id ? this.data.employees.find(employee => employee.id === input.id) : undefined;
+    if (current) {
+      current.name = input.name.trim(); current.role = input.role; current.hourlyRate = hourlyRate; current.active = input.active ?? true;
+      if (input.pin) current.pinHash = hashPin(input.pin);
+      this.audit(actor.name, "PERSONAL", `Actualizó a ${current.name}.`);
+      this.persist();
+      const { pinHash: _pinHash, ...publicEmployee } = current;
+      return publicEmployee;
+    }
+    if (!input.pin) throw new Error("Indica un PIN de cuatro dígitos para el nuevo empleado.");
+    const employee: Employee = { id: randomUUID(), name: input.name.trim(), role: input.role, pinHash: hashPin(input.pin), active: input.active ?? true, hourlyRate };
+    this.data.employees.unshift(employee);
+    this.audit(actor.name, "PERSONAL", `Creó a ${employee.name}.`);
+    this.persist();
+    const { pinHash: _pinHash, ...publicEmployee } = employee;
+    return publicEmployee;
+  }
+
+  private syncDeliveryFromOrders(deliveryId: string) {
+    const delivery = this.data.deliveries.find(item => item.id === deliveryId);
+    if (!delivery || ["on_route", "delivered", "cancelled"].includes(delivery.status)) return;
+    const orders = this.data.orders.filter(item => item.deliveryId === deliveryId && item.status !== "cancelled");
+    if (orders.every(order => order.status === "ready" || order.status === "delivered")) delivery.status = "ready";
+    else if (orders.some(order => order.status === "preparing")) delivery.status = "preparing";
+  }
+
+  private buildReports() {
+    const sales = this.data.sales;
+    const revenue = roundMoney(sales.reduce((total, sale) => total + sale.total, 0));
+    const cost = roundMoney(sales.reduce((total, sale) => total + sale.cost, 0));
+    const orders = this.data.orders.filter(order => order.status !== "cancelled").length;
+    const avgTicket = sales.length ? roundMoney(revenue / sales.length) : 0;
+    const lowStock = this.data.products.filter(product => product.stock <= product.minStock).length;
+    const labor = roundMoney(this.data.attendance.reduce((total, entry) => {
+      const employee = this.data.employees.find(item => item.id === entry.employeeId);
+      const end = entry.checkOut ? new Date(entry.checkOut).getTime() : Date.now();
+      const hours = Math.max(0, end - new Date(entry.checkIn).getTime()) / 3_600_000;
+      return total + hours * (employee?.hourlyRate || 0);
+    }, 0));
+    return { revenue, cost, profit: roundMoney(revenue - cost - labor), orders, avgTicket, lowStock, labor };
+  }
+}

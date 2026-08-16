@@ -1,0 +1,246 @@
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { hashPin, LocalPosStore } from "./store";
+
+process.env.UASTASI_INITIAL_ADMIN_PIN = "1234";
+
+const tempDirectories: string[] = [];
+
+function createStore() {
+  const directory = mkdtempSync(join(tmpdir(), "uastasi-pos-"));
+  tempDirectories.push(directory);
+  const store = new LocalPosStore(join(directory, "pos.json"));
+  store.initialize();
+  const admin = store.authenticate("1234");
+  store.completeInitialSetup(admin.employee.id, { businessName: "Restaurante de prueba", profile: "restaurant", taxRate: 0.16, deliveryFee: 0, adminPin: "1234", staff: [{ name: "María Caja", role: "cashier", pin: "2222", hourlyRate: 5.5 }, { name: "Luca Cocina", role: "kitchen", pin: "4444", hourlyRate: 5.2 }] });
+  store.saveEmployee(admin.employee.id, { name: "Pedro Mesero", role: "waiter", hourlyRate: 4.5, pin: "3333" });
+  store.saveEmployee(admin.employee.id, { name: "Rita Reparto", role: "courier", hourlyRate: 4.8, pin: "5555" });
+  return store;
+}
+
+afterEach(() => {
+  while (tempDirectories.length) rmSync(tempDirectories.pop()!, { recursive: true, force: true });
+});
+
+describe("LocalPosStore", () => {
+  it("bloquea estaciones hasta completar la instalación y reemplazar el PIN inicial", () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-first-run-"));
+    tempDirectories.push(directory);
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    const admin = store.authenticate("1234");
+
+    expect(store.publicState().settings.setupCompleted).toBe(false);
+    expect(() => store.authenticate("3333")).toThrow("PIN inválido");
+    expect(() => store.createOrder(admin.employee.id, { origin: "direct", items: [{ productId: store.publicState().products[0]!.id, qty: 1 }] })).toThrow("Completa la activación inicial");
+    store.completeInitialSetup(admin.employee.id, { businessName: "Nuevo local", profile: "cafe", taxRate: 0.16, deliveryFee: 0, adminPin: "9876", staff: [{ name: "Caja inicial", role: "cashier", pin: "4321" }, { name: "Cocina inicial", role: "kitchen", pin: "6789" }] });
+
+    expect(() => store.authenticate("1234")).toThrow("PIN inválido");
+    expect(store.authenticate("9876").employee.role).toBe("admin");
+  });
+
+  it("autentica empleados por PIN y registra asistencia al iniciar sesión", () => {
+    const store = createStore();
+    const session = store.authenticate("3333");
+    const state = store.publicState();
+
+    expect(session.employee.role).toBe("waiter");
+    expect(state.attendance.some(entry => entry.employeeId === session.employee.id && !entry.checkOut)).toBe(true);
+  });
+
+  it("divide una comanda de mesa entre cocina y bar, descuenta inventario y permite cobrarla", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const before = store.publicState();
+    const kitchenProduct = before.products.find(product => product.station === "kitchen")!;
+    const barProduct = before.products.find(product => product.station === "bar")!;
+    const kitchenStock = kitchenProduct.stock;
+    const barStock = barProduct.stock;
+
+    store.createOrder(cashier.employee.id, {
+      origin: "table", tableId: before.tables[0]!.id,
+      items: [{ productId: kitchenProduct.id, qty: 1 }, { productId: barProduct.id, qty: 2 }],
+    });
+    const afterOrder = store.publicState();
+
+    expect(afterOrder.orders.filter(order => order.tableId === before.tables[0]!.id)).toHaveLength(2);
+    expect(afterOrder.tables[0]?.status).toBe("occupied");
+    expect(afterOrder.products.find(product => product.id === kitchenProduct.id)?.stock).toBe(kitchenStock - 1);
+    expect(afterOrder.products.find(product => product.id === barProduct.id)?.stock).toBe(barStock - 2);
+
+    store.checkoutTable(cashier.employee.id, before.tables[0]!.id, "cash");
+    const afterPayment = store.publicState();
+    expect(afterPayment.sales).toHaveLength(1);
+    expect(afterPayment.tables[0]?.status).toBe("free");
+  });
+
+  it("impide que un rol de cocina emita órdenes de venta", () => {
+    const store = createStore();
+    const kitchen = store.authenticate("4444");
+    const product = store.publicState().products[0]!;
+
+    expect(() => store.createOrder(kitchen.employee.id, { origin: "direct", items: [{ productId: product.id, qty: 1 }] })).toThrow("No tienes permiso");
+  });
+
+  it("registra el cambio de stock al editar y permite dar de baja un producto", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const product = store.publicState().products[0]!;
+
+    store.saveProduct(admin.employee.id, { ...product, stock: product.stock + 3 });
+    const afterEdit = store.publicState();
+    expect(afterEdit.inventoryMovements[0]).toMatchObject({ productId: product.id, qty: 3, type: "adjustment" });
+
+    store.saveProduct(admin.employee.id, { ...afterEdit.products.find(item => item.id === product.id)!, active: false });
+    expect(store.publicState().products.find(item => item.id === product.id)?.active).toBe(false);
+  });
+
+  it("permite al administrador crear personal con un PIN local y rol asignado", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+
+    store.saveEmployee(admin.employee.id, { name: "Ana Servicio", role: "waiter", hourlyRate: 6.25, pin: "6789" });
+    const employeeSession = store.authenticate("6789");
+
+    expect(employeeSession.employee).toMatchObject({ name: "Ana Servicio", role: "waiter", hourlyRate: 6.25 });
+  });
+
+  it("aplica un perfil de taquería y bloquea mesas desactivadas", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+
+    store.configureBusiness(admin.employee.id, { businessName: "Tacos El Comal", profile: "taqueria", taxRate: 0.16, deliveryFee: 25 });
+    const state = store.publicState();
+
+    expect(state.settings).toMatchObject({ businessName: "Tacos El Comal", profile: "taqueria", setupCompleted: true });
+    expect(state.settings.features).toMatchObject({ tables: false, delivery: true, pickup: true, barStation: false });
+    expect(state.tables).toHaveLength(0);
+    expect(() => store.createOrder(admin.employee.id, { origin: "table", tableId: "mesa-no-disponible", items: [{ productId: product.id, qty: 1 }] })).toThrow("no tiene mesas activas");
+  });
+
+  it("redirige los productos a bar cuando el perfil de bar no tiene estación de cocina", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const kitchenProduct = store.publicState().products.find(item => item.type === "sellable" && item.station === "kitchen")!;
+
+    store.configureBusiness(admin.employee.id, { businessName: "Bar Horizonte", profile: "bar", taxRate: 0.16, deliveryFee: 0, lanAddress: "192.168.1.50" });
+    store.createOrder(admin.employee.id, { origin: "direct", paymentMethod: "cash", items: [{ productId: kitchenProduct.id, qty: 1 }] });
+    const state = store.publicState();
+
+    expect(state.settings.features).toMatchObject({ kitchenStation: false, barStation: true, delivery: false });
+    expect(state.orders[0]).toMatchObject({ station: "bar", paymentStatus: "paid" });
+    expect(state.settings.lanAddress).toBe("192.168.1.50");
+  });
+
+  it("transfiere todas las comandas pendientes hacia una mesa libre y deja auditoría", () => {
+    const store = createStore();
+    const waiter = store.authenticate("3333");
+    const state = store.publicState();
+    const product = state.products.find(item => item.type === "sellable")!;
+    const source = state.tables[0]!;
+    const destination = state.tables[1]!;
+
+    store.createOrder(waiter.employee.id, { origin: "table", tableId: source.id, items: [{ productId: product.id, qty: 1 }] });
+    store.transferTable(waiter.employee.id, source.id, destination.id);
+    const after = store.publicState();
+
+    expect(after.orders.find(order => order.tableId === destination.id)).toBeTruthy();
+    expect(after.tables.find(table => table.id === source.id)?.status).toBe("free");
+    expect(after.audit[0]).toMatchObject({ event: "MESA" });
+  });
+
+  it("conserva la venta pagada de delivery para imprimir su ticket operativo", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+
+    const created = store.createOrder(cashier.employee.id, { origin: "delivery", customerName: "Cliente ticket", phone: "5550000000", address: "Calle 1", items: [{ productId: product.id, qty: 1 }] });
+    store.checkoutDelivery(cashier.employee.id, created.deliveryId!, "cash");
+    const state = store.publicState();
+
+    expect(state.sales[0]?.orderIds).toEqual(expect.arrayContaining(created.orderIds));
+    expect(state.deliveries[0]).toMatchObject({ paymentStatus: "paid", paymentMethod: "cash" });
+  });
+
+  it("registra el desglose de un cobro mixto y suma solo efectivo al corte", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const state = store.publicState();
+    const product = state.products.find(product => product.type === "sellable")!;
+    const table = state.tables[0]!;
+    store.openShift(cashier.employee.id, 100);
+    store.createOrder(cashier.employee.id, { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
+    const sale = store.checkoutTable(cashier.employee.id, table.id, "mixed", [{ method: "cash", amount: 5 }, { method: "card", amount: Number((product.price * 1.16 - 5).toFixed(2)) }]);
+    const close = store.closeShift(cashier.employee.id, 105);
+
+    expect(sale).toMatchObject({ paymentMethod: "mixed", payments: [{ method: "cash", amount: 5 }, { method: "card", amount: 4.86 }] });
+    expect(close.expected).toBe(105);
+  });
+
+  it("registra aportaciones divididas con efectivo y transferencia en delivery", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+    const created = store.createOrder(cashier.employee.id, { origin: "delivery", customerName: "Cuenta dividida", phone: "5550001111", address: "Calle 2", items: [{ productId: product.id, qty: 1 }] });
+    const total = Number((product.price * 1.16).toFixed(2));
+    const sale = store.checkoutDelivery(cashier.employee.id, created.deliveryId!, "mixed", [{ method: "cash", amount: 3, label: "Persona 1" }, { method: "transfer", amount: Number((total - 3).toFixed(2)), label: "Persona 2" }]);
+
+    expect(sale.payments).toEqual([{ method: "cash", amount: 3, label: "Persona 1" }, { method: "transfer", amount: Number((total - 3).toFixed(2)), label: "Persona 2" }]);
+    expect(store.publicState().deliveries.find(delivery => delivery.id === created.deliveryId)).toMatchObject({ paymentStatus: "paid", paymentMethod: "mixed" });
+  });
+
+  it("descuenta los insumos configurados en una receta al crear la comanda", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    const initial = store.publicState();
+    const burger = initial.products.find(product => product.sku === "PLA-001")!;
+    const bread = initial.products.find(product => product.id === "ing-brioche")!;
+    const beef = initial.products.find(product => product.id === "ing-beef")!;
+    const breadStock = bread.stock;
+    const beefStock = beef.stock;
+
+    store.saveRecipe(admin.employee.id, burger.id, [{ ingredientId: bread.id, qty: 2 }, { ingredientId: beef.id, qty: 1 }]);
+    store.createOrder(cashier.employee.id, { origin: "direct", items: [{ productId: burger.id, qty: 2 }] });
+    const after = store.publicState();
+
+    expect(after.products.find(product => product.id === bread.id)?.stock).toBe(breadStock - 4);
+    expect(after.products.find(product => product.id === beef.id)?.stock).toBe(beefStock - 2);
+    expect(after.inventoryMovements.some(movement => movement.productId === bread.id && movement.reason === "Consumo por receta")).toBe(true);
+  });
+
+  it("crea y restaura un respaldo SQLite del estado operativo", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+
+    store.configureBusiness(admin.employee.id, { businessName: "Café Respaldo", profile: "cafe", taxRate: 0.16, deliveryFee: 15 });
+    const backup = store.createBackup(admin.employee.id);
+    store.configureBusiness(admin.employee.id, { businessName: "Bar Temporal", profile: "bar", taxRate: 0.16, deliveryFee: 0 });
+    store.restoreBackup(admin.employee.id, backup.fileName);
+    const restored = store.publicState();
+
+    expect(store.listBackups().some(item => item.fileName === backup.fileName)).toBe(true);
+    expect(restored.settings).toMatchObject({ businessName: "Café Respaldo", profile: "cafe", deliveryFee: 15 });
+  });
+
+  it("migra un archivo JSON heredado hacia SQLite sin perder datos operativos", () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-legacy-"));
+    tempDirectories.push(directory);
+    const legacyPath = join(directory, "pos.json");
+    writeFileSync(legacyPath, JSON.stringify({
+      settings: { businessName: "Local Histórico", taxRate: 0.16, currency: "$", deliveryFee: 0 },
+      employees: [{ id: "admin", name: "Admin Histórico", role: "admin", pinHash: hashPin("1234"), active: true, hourlyRate: 0 }],
+      products: [{ id: "prd-legacy", sku: "LEG-01", name: "Taco histórico", category: "Tacos", price: 30, cost: 12, stock: 10, minStock: 2, station: "kitchen", active: true, emoji: "🌮" }],
+      tables: [], orders: [], deliveries: [], sales: [], shifts: [], cashMovements: [], inventoryMovements: [], attendance: [], audit: [], counters: { order: 0, delivery: 0, sale: 0, shift: 0 },
+    }), "utf8");
+    const store = new LocalPosStore(legacyPath);
+    store.initialize();
+
+    expect(existsSync(join(directory, "pos.db"))).toBe(true);
+    expect(store.publicState().settings.businessName).toBe("Local Histórico");
+    expect(store.publicState().products[0]).toMatchObject({ name: "Taco histórico", type: "sellable" });
+  });
+});
