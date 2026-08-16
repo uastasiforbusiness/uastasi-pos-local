@@ -8,24 +8,47 @@ type PinAttempt = { count: number; firstAttemptAt: number; blockedUntil: number 
 const PIN_ATTEMPT_WINDOW_MS = 5 * 60_000;
 const PIN_BLOCK_MS = 5 * 60_000;
 const MAX_PIN_ATTEMPTS = 5;
+// Capa secundaria por IP: umbral alto para frenar fuerza bruta distribuida sin que
+// un empleado despistado bloquee a todo el restaurante que comparte gateway.
+const MAX_IP_PIN_ATTEMPTS = 20;
 
-function pinAttemptKey(socket: Socket) {
-  return String(socket.handshake.address || socket.id);
+function socketAddress(socket: Socket) {
+  return String(socket.handshake.address || "unknown");
 }
 
-function assertPinNotBlocked(socket: Socket, pinAttempts: Map<string, PinAttempt>) {
-  const attempt = pinAttempts.get(pinAttemptKey(socket));
-  if (attempt && attempt.blockedUntil > Date.now()) {
-    const seconds = Math.ceil((attempt.blockedUntil - Date.now()) / 1000);
+function pinAttemptKey(socket: Socket) {
+  return `${socketAddress(socket)}::${socket.id}`;
+}
+
+function ipAttemptKey(socket: Socket) {
+  return socketAddress(socket);
+}
+
+function attemptBlocked(attempt: PinAttempt | undefined) {
+  return Boolean(attempt && attempt.blockedUntil > Date.now());
+}
+
+function recordFailure(map: Map<string, PinAttempt>, key: string, maxAttempts: number) {
+  const now = Date.now();
+  const previous = map.get(key);
+  const attempt: PinAttempt = !previous || now - previous.firstAttemptAt > PIN_ATTEMPT_WINDOW_MS
+    ? { count: 1, firstAttemptAt: now, blockedUntil: 0 }
+    : { ...previous, count: previous.count + 1 };
+  if (attempt.count >= maxAttempts) { attempt.blockedUntil = now + PIN_BLOCK_MS; attempt.count = 0; attempt.firstAttemptAt = now; }
+  map.set(key, attempt);
+}
+
+function assertPinNotBlocked(socket: Socket, pinAttempts: Map<string, PinAttempt>, ipAttempts: Map<string, PinAttempt>) {
+  for (const [attempts, key] of [[pinAttempts, pinAttemptKey(socket)], [ipAttempts, ipAttemptKey(socket)]] as const) {
+    if (!attemptBlocked(attempts.get(key))) continue;
+    const seconds = Math.ceil((attempts.get(key)!.blockedUntil - Date.now()) / 1000);
     throw new Error(`Demasiados intentos. Espera ${seconds} segundos antes de volver a intentar.`);
   }
 }
 
-function recordFailedPin(socket: Socket, pinAttempts: Map<string, PinAttempt>) {
-  const key = pinAttemptKey(socket); const now = Date.now(); const previous = pinAttempts.get(key);
-  const attempt: PinAttempt = !previous || now - previous.firstAttemptAt > PIN_ATTEMPT_WINDOW_MS ? { count: 1, firstAttemptAt: now, blockedUntil: 0 } : { ...previous, count: previous.count + 1 };
-  if (attempt.count >= MAX_PIN_ATTEMPTS) { attempt.blockedUntil = now + PIN_BLOCK_MS; attempt.count = 0; attempt.firstAttemptAt = now; }
-  pinAttempts.set(key, attempt);
+function recordFailedPin(socket: Socket, pinAttempts: Map<string, PinAttempt>, ipAttempts: Map<string, PinAttempt>) {
+  recordFailure(pinAttempts, pinAttemptKey(socket), MAX_PIN_ATTEMPTS);
+  recordFailure(ipAttempts, ipAttemptKey(socket), MAX_IP_PIN_ATTEMPTS);
 }
 
 function broadcastState(io: Server, store: LocalPosStore) {
@@ -58,6 +81,7 @@ function bindAction(socket: Socket, event: string, handler: (payload: any, sessi
 
 export function registerPosSocket(io: Server, store: LocalPosStore) {
   const pinAttempts = new Map<string, PinAttempt>();
+  const ipAttempts = new Map<string, PinAttempt>();
   io.on("connection", socket => {
     socket.data.posSession = null;
     const getSession = () => (socket.data.posSession as LocalSession | null) || null;
@@ -66,14 +90,14 @@ export function registerPosSocket(io: Server, store: LocalPosStore) {
 
     socket.on("auth:pin", (payload: { pin?: string }, ack: Ack = () => undefined) => {
       try {
-        assertPinNotBlocked(socket, pinAttempts);
+        assertPinNotBlocked(socket, pinAttempts, ipAttempts);
         const session = store.authenticate(String(payload?.pin || ""));
         socket.data.posSession = session;
         pinAttempts.delete(pinAttemptKey(socket));
         broadcastState(io, store);
         ack({ ok: true, data: session });
       } catch (error) {
-        if (!(error instanceof Error && error.message.startsWith("Demasiados intentos"))) recordFailedPin(socket, pinAttempts);
+        if (!(error instanceof Error && error.message.startsWith("Demasiados intentos"))) recordFailedPin(socket, pinAttempts, ipAttempts);
         ack({ ok: false, error: error instanceof Error ? error.message : "No fue posible iniciar sesión." });
       }
     });
@@ -97,7 +121,7 @@ export function registerPosSocket(io: Server, store: LocalPosStore) {
       ack({ ok: true });
     });
 
-    socket.on("disconnect", () => broadcastState(io, store));
+    socket.on("disconnect", () => { pinAttempts.delete(pinAttemptKey(socket)); broadcastState(io, store); });
 
     bindAction(socket, "order:create", (payload, current) => store.createOrder(current.employee.id, payload), store, io, getSession);
     bindAction(socket, "order:status", (payload, current) => store.updateOrderStatus(current.employee.id, payload.orderId, payload.status), store, io, getSession);

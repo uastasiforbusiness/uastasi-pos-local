@@ -76,6 +76,28 @@ describe("Socket.io POS local", () => {
     await expect(emit(station, "auth:pin", { pin: "1234" })).rejects.toThrow("Demasiados intentos");
   });
 
+  it("no bloquea a otra estación de la misma IP cuando una falla su PIN", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-pin-stations-"));
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    const server = createServer();
+    const io = new SocketServer(server, { transports: ["websocket"] });
+    registerPosSocket(io, store);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    // Ambas estaciones comparten IP (127.0.0.1): el bloqueo debe ser por estación, no por red.
+    const clumsy = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
+    const cashier = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => { clumsy.disconnect(); cashier.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+    await Promise.all([connected(clumsy), connected(cashier)]);
+    for (let attempt = 0; attempt < 5; attempt += 1) await expect(emit(clumsy, "auth:pin", { pin: "9999" })).rejects.toThrow("PIN inválido");
+
+    await expect(emit(clumsy, "auth:pin", { pin: "9999" })).rejects.toThrow("Demasiados intentos");
+    const session = await emit<{ employee: { role: string } }>(cashier, "auth:pin", { pin: "1234" });
+    expect(session.employee.role).toBe("admin");
+  });
+
   it("bloquea órdenes y caja por Socket.io hasta completar la activación inicial", async () => {
     const directory = mkdtempSync(join(tmpdir(), "uastasi-setup-block-"));
     const store = new LocalPosStore(join(directory, "pos.json"));

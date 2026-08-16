@@ -1,4 +1,4 @@
-import { createHash, randomUUID, scryptSync } from "node:crypto";
+import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, resolve } from "node:path";
@@ -212,11 +212,26 @@ function tablesForProfile(profile: BusinessProfile) {
 }
 
 export function hashPin(pin: string) {
-  return `scrypt:${scryptSync(pin, "uastasi-local-pos:v2", 32).toString("hex")}`;
+  // Sal aleatoria por empleado: impide tablas precomputadas entre usuarios e instalaciones.
+  const salt = randomBytes(16).toString("hex");
+  return `scrypt2:${salt}:${scryptSync(pin, salt, 32).toString("hex")}`;
 }
 
 function legacyHashPin(pin: string) {
   return createHash("sha256").update(`uastasi-local-pos:${pin}`).digest("hex");
+}
+
+function verifyPin(pin: string, pinHash: string) {
+  if (pinHash.startsWith("scrypt2:")) {
+    const [, salt, digest] = pinHash.split(":");
+    const expected = Buffer.from(digest, "hex");
+    const actual = scryptSync(pin, salt, 32);
+    return { valid: expected.length === actual.length && timingSafeEqual(expected, actual), legacy: false };
+  }
+  if (pinHash.startsWith("scrypt:")) {
+    return { valid: scryptSync(pin, "uastasi-local-pos:v2", 32).toString("hex") === pinHash.slice("scrypt:".length), legacy: true };
+  }
+  return { valid: legacyHashPin(pin) === pinHash, legacy: true };
 }
 
 function seedData(): Data {
@@ -407,12 +422,12 @@ export class LocalPosStore {
 
   authenticate(pin: string): LocalSession {
     if (!/^\d{4}$/.test(pin)) throw new Error("El PIN debe tener cuatro dígitos.");
-    const employee = this.data.employees.find(item => item.active && (item.pinHash === hashPin(pin) || item.pinHash === legacyHashPin(pin)));
+    const employee = this.data.employees.find(item => item.active && verifyPin(pin, item.pinHash).valid);
     if (!employee) throw new Error("PIN inválido o empleado inactivo.");
     if (!this.data.settings.setupCompleted && employee.role !== "admin") throw new Error("La instalación inicial debe completarse con el administrador antes de abrir estaciones.");
-    if (!employee.pinHash.startsWith("scrypt:")) {
+    if (!employee.pinHash.startsWith("scrypt2:")) {
       employee.pinHash = hashPin(pin);
-      this.audit(employee.name, "SEGURIDAD", "Actualizó el PIN local a la protección vigente.");
+      this.audit(employee.name, "SEGURIDAD", "Migró el PIN local a hash con sal aleatoria.");
     }
     const token = randomUUID();
     this.sessions.set(token, employee.id);
@@ -552,7 +567,7 @@ export class LocalPosStore {
       audit: this.data.audit.slice(0, 80),
       reports,
       openShift,
-      server: { startedAt: this.startedAt, connectedStations: this.connectedStations, port: this.serverPort, dataLocation: this.dataPath, ticketDisclaimer: this.data.settings.ticketDisclaimer, backups: this.listBackups() },
+      server: { startedAt: this.startedAt, connectedStations: this.connectedStations, port: this.serverPort, dataLocation: this.dataPath, ticketDisclaimer: this.data.settings.ticketDisclaimer, backups: this.listBackups(), legacyPins: this.data.employees.filter(employee => !employee.pinHash.startsWith("scrypt2:")).length },
       generatedAt: now(),
     };
   }
@@ -759,7 +774,12 @@ export class LocalPosStore {
     if (!shift) throw new Error("No hay una caja abierta.");
     const counted = Number(countedCash);
     if (!Number.isFinite(counted) || counted < 0) throw new Error("Ingresa el efectivo contado.");
-    const cashSales = this.data.sales.filter(sale => sale.createdAt >= shift.openedAt).reduce((total, sale) => total + sale.payments.filter(payment => payment.method === "cash").reduce((sum, payment) => sum + payment.amount, 0), 0);
+    shift.closedAt = now();
+    // Solo cuentan las ventas cobradas dentro de la ventana del turno; las ventas fuera de turno
+    // quedan fuera del efectivo esperado y se revelan como diferencia explicable en el corte.
+    const cashSales = this.data.sales
+      .filter(sale => sale.createdAt >= shift.openedAt && sale.createdAt <= shift.closedAt!)
+      .reduce((total, sale) => total + sale.payments.filter(payment => payment.method === "cash").reduce((sum, payment) => sum + payment.amount, 0), 0);
     const movements = this.data.cashMovements.filter(movement => movement.shiftId === shift.id);
     const entries = movements.filter(movement => movement.type === "in").reduce((total, movement) => total + movement.amount, 0);
     const exits = movements.filter(movement => movement.type === "out").reduce((total, movement) => total + movement.amount, 0);

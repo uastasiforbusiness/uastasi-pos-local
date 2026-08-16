@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +9,10 @@ import { hashPin, LocalPosStore } from "./store";
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => { exec: (sql: string) => void; prepare: (sql: string) => { get: () => unknown; run: (...params: unknown[]) => unknown }; close: () => void };
 };
+
+function legacyHashPinForTest(pin: string) {
+  return createHash("sha256").update(`uastasi-local-pos:${pin}`).digest("hex");
+}
 
 process.env.UASTASI_INITIAL_ADMIN_PIN = "1234";
 
@@ -60,6 +65,37 @@ describe("LocalPosStore", () => {
 
     expect(session.employee.role).toBe("waiter");
     expect(state.attendance.some(entry => entry.employeeId === session.employee.id && !entry.checkOut)).toBe(true);
+  });
+
+  it("usa sal aleatoria por empleado y migra hashes legacy al iniciar sesión", () => {
+    const store = createStore();
+    // Un PIN legado sha256 (sin sal) debe seguir entrando y quedar migrado a scrypt2.
+    const employees = store.publicState().employees;
+    const waiterId = employees.find(employee => employee.role === "waiter")!.id;
+    const rawStore = store as unknown as { data: { employees: Array<{ id: string; pinHash: string }> } };
+    rawStore.data.employees.find(employee => employee.id === waiterId)!.pinHash = legacyHashPinForTest("3333");
+    expect(store.publicState().server.legacyPins).toBeGreaterThan(0);
+
+    const migrated = store.authenticate("3333");
+    const after = store.publicState();
+    expect(migrated.employee.id).toBe(waiterId);
+    expect(after.server.legacyPins).toBe(0);
+    expect(rawStore.data.employees.find(employee => employee.id === waiterId)!.pinHash.startsWith("scrypt2:")).toBe(true);
+    expect(hashPin("1234")).not.toBe(hashPin("1234"));
+  });
+
+  it("excluye del corte las ventas cobradas fuera de la ventana del turno", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const state = store.publicState();
+    const product = state.products.find(item => item.type === "sellable")!;
+    const table = state.tables[1]!;
+    // Venta cobrada ANTES de abrir el turno: no debe sumarse al efectivo esperado.
+    store.createOrder(cashier.employee.id, { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
+    store.checkoutTable(cashier.employee.id, table.id, "cash");
+    store.openShift(cashier.employee.id, 100);
+    const close = store.closeShift(cashier.employee.id, 100);
+    expect(close.expected).toBe(100);
   });
 
   it("divide una comanda de mesa entre cocina y bar, descuenta inventario y permite cobrarla", () => {
