@@ -1,5 +1,5 @@
 import { createHash, randomUUID, scryptSync } from "node:crypto";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, resolve } from "node:path";
 
@@ -298,15 +298,38 @@ export class LocalPosStore {
     this.legacyJsonPath = dataPath.endsWith(".json") ? dataPath : this.dataPath.replace(/\.db$/i, ".json");
   }
 
+  close() {
+    this.db?.close();
+    this.db = null;
+  }
+
   initialize() {
     this.openDatabase();
     const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
+    let recoveredFromCorruptState = false;
     if (saved?.payload) {
-      try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); return; } catch { /* Se crea una base nueva sin destruir la copia previa. */ }
+      try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); return; }
+      catch {
+        this.quarantineCorruptState(saved.payload);
+        recoveredFromCorruptState = true;
+      }
     }
     this.data = this.loadLegacyJson() || seedData();
     if (existsSync(this.legacyJsonPath)) this.audit("Sistema", "MIGRACIÓN", "Datos migrados desde el archivo JSON local a SQLite.");
+    if (recoveredFromCorruptState) this.audit("Sistema", "RECUPERACIÓN", "El estado guardado estaba corrupto; se preservó en la carpeta recovered y se creó una base nueva.");
     this.persist();
+  }
+
+  private quarantineCorruptState(payload: string) {
+    const recoveryDirectory = resolve(dirname(this.dataPath), "recovered");
+    mkdirSync(recoveryDirectory, { recursive: true });
+    const stamp = now().replace(/[:.]/g, "-");
+    try {
+      writeFileSync(resolve(recoveryDirectory, `uastasi-pos-corrupt-${stamp}.json`), payload, "utf8");
+      copyFileSync(this.dataPath, resolve(recoveryDirectory, `uastasi-pos-corrupt-${stamp}.db`));
+    } catch {
+      // Si la cuarentena falla (disco lleno, permisos), se continúa el arranque sin bloquear el restaurante.
+    }
   }
 
   private persist() {
@@ -621,6 +644,7 @@ export class LocalPosStore {
     if (!order) throw new Error("La comanda ya no existe.");
     const allowed: Record<OrderStatus, OrderStatus[]> = { pending: ["preparing", "cancelled"], preparing: ["ready"], ready: ["delivered"], delivered: [], cancelled: [] };
     if (!allowed[order.status].includes(status)) throw new Error("Ese cambio de estado no está permitido.");
+    if (status === "cancelled") this.restoreOrderStock(order, employeeId);
     order.status = status;
     if (order.deliveryId) this.syncDeliveryFromOrders(order.deliveryId);
     this.audit(actor.name, "KDS", `${order.code} cambió a ${status}.`);
@@ -823,6 +847,23 @@ export class LocalPosStore {
     this.persist();
     const { pinHash: _pinHash, ...publicEmployee } = employee;
     return publicEmployee;
+  }
+
+  private restoreOrderStock(order: Order, employeeId: string) {
+    for (const item of order.items) {
+      const product = this.data.products.find(candidate => candidate.id === item.productId);
+      if (product) {
+        product.stock += item.qty;
+        this.data.inventoryMovements.unshift({ id: randomUUID(), productId: product.id, productName: product.name, type: "in", qty: item.qty, reason: `Cancelación de ${order.code}`, createdAt: now(), employeeId, resultingStock: product.stock });
+      }
+      for (const recipeLine of product?.recipe || []) {
+        const ingredient = this.data.products.find(candidate => candidate.id === recipeLine.ingredientId && candidate.type === "ingredient");
+        if (!ingredient) continue;
+        const returnedQty = recipeLine.qty * item.qty;
+        ingredient.stock += returnedQty;
+        this.data.inventoryMovements.unshift({ id: randomUUID(), productId: ingredient.id, productName: ingredient.name, type: "in", qty: returnedQty, reason: `Devolución por receta · ${order.code}`, createdAt: now(), employeeId, resultingStock: ingredient.stock });
+      }
+    }
   }
 
   private syncDeliveryFromOrders(deliveryId: string) {

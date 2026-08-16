@@ -1,17 +1,24 @@
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createRequire } from "node:module";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashPin, LocalPosStore } from "./store";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+  DatabaseSync: new (path: string) => { exec: (sql: string) => void; prepare: (sql: string) => { get: () => unknown; run: (...params: unknown[]) => unknown }; close: () => void };
+};
 
 process.env.UASTASI_INITIAL_ADMIN_PIN = "1234";
 
 const tempDirectories: string[] = [];
+const openedStores: LocalPosStore[] = [];
 
 function createStore() {
   const directory = mkdtempSync(join(tmpdir(), "uastasi-pos-"));
   tempDirectories.push(directory);
   const store = new LocalPosStore(join(directory, "pos.json"));
+  openedStores.push(store);
   store.initialize();
   const admin = store.authenticate("1234");
   store.completeInitialSetup(admin.employee.id, { businessName: "Restaurante de prueba", profile: "restaurant", taxRate: 0.16, deliveryFee: 0, adminPin: "1234", staff: [{ name: "María Caja", role: "cashier", pin: "2222", hourlyRate: 5.5 }, { name: "Luca Cocina", role: "kitchen", pin: "4444", hourlyRate: 5.2 }] });
@@ -20,8 +27,12 @@ function createStore() {
   return store;
 }
 
-afterEach(() => {
-  while (tempDirectories.length) rmSync(tempDirectories.pop()!, { recursive: true, force: true });
+afterEach(async () => {
+  // En Windows los archivos WAL de SQLite quedan bloqueados mientras la base está abierta;
+  // se cierran los stores antes de limpiar y se tolera el residual de temporales.
+  for (const store of openedStores.splice(0)) store.close();
+  const { rm } = await import("node:fs/promises");
+  await Promise.all(tempDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => undefined)));
 });
 
 describe("LocalPosStore", () => {
@@ -29,6 +40,7 @@ describe("LocalPosStore", () => {
     const directory = mkdtempSync(join(tmpdir(), "uastasi-first-run-"));
     tempDirectories.push(directory);
     const store = new LocalPosStore(join(directory, "pos.json"));
+    openedStores.push(store);
     store.initialize();
     const admin = store.authenticate("1234");
 
@@ -226,6 +238,62 @@ describe("LocalPosStore", () => {
     expect(restored.settings).toMatchObject({ businessName: "Café Respaldo", profile: "cafe", deliveryFee: 15 });
   });
 
+  it("preserva en cuarentena un estado corrupto antes de resembrar la base", () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-corrupt-"));
+    tempDirectories.push(directory);
+    // Se fabrica una base con el esquema del store pero payload corrupto.
+    const dataPath = join(directory, "pos.db");
+    const preparer = new DatabaseSync(dataPath);
+    preparer.exec("CREATE TABLE pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+    preparer.prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?)").run("{ esto no es json valido", new Date().toISOString());
+    preparer.close();
+
+    const store = new LocalPosStore(dataPath);
+    openedStores.push(store);
+    store.initialize();
+
+    const recovered = join(directory, "recovered");
+    const files = readdirSync(recovered).filter(file => file.startsWith("uastasi-pos-corrupt-"));
+    expect(files.some(file => file.endsWith(".json"))).toBe(true);
+    expect(files.some(file => file.endsWith(".db"))).toBe(true);
+    const quarantinedPayload = files.find(file => file.endsWith(".json"))!;
+    expect(readFileSync(join(recovered, quarantinedPayload), "utf8")).toBe("{ esto no es json valido");
+    expect(store.publicState().audit.some(entry => entry.event === "RECUPERACIÓN")).toBe(true);
+    // La base quedó operativa con datos semilla y un segundo arranque no rompe nada.
+    store.initialize();
+    expect(store.authenticate("1234").employee.role).toBe("admin");
+  });
+
+  it("devuelve el stock de productos e insumos al cancelar una comanda", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    const initial = store.publicState();
+    const burger = initial.products.find(product => product.sku === "PLA-001")!;
+    const bread = initial.products.find(product => product.id === "ing-brioche")!;
+    const beef = initial.products.find(product => product.id === "ing-beef")!;
+    const burgerStock = burger.stock;
+    const breadStock = bread.stock;
+    const beefStock = beef.stock;
+
+    const created = store.createOrder(cashier.employee.id, { origin: "direct", items: [{ productId: burger.id, qty: 2 }] });
+    const afterOrder = store.publicState();
+    expect(afterOrder.products.find(product => product.id === burger.id)?.stock).toBe(burgerStock - 2);
+    expect(afterOrder.products.find(product => product.id === bread.id)?.stock).toBe(breadStock - 2);
+    expect(afterOrder.products.find(product => product.id === beef.id)?.stock).toBe(beefStock - 2);
+
+    store.updateOrderStatus(admin.employee.id, created.orderIds[0]!, "cancelled");
+    const afterCancel = store.publicState();
+    expect(afterCancel.products.find(product => product.id === burger.id)?.stock).toBe(burgerStock);
+    expect(afterCancel.products.find(product => product.id === bread.id)?.stock).toBe(breadStock);
+    expect(afterCancel.products.find(product => product.id === beef.id)?.stock).toBe(beefStock);
+    expect(afterCancel.inventoryMovements.some(movement => movement.productId === burger.id && movement.type === "in" && movement.reason.includes("Cancelación"))).toBe(true);
+    expect(afterCancel.inventoryMovements.some(movement => movement.productId === bread.id && movement.type === "in" && movement.reason.includes("receta"))).toBe(true);
+    // Cancelar dos veces queda bloqueado por la máquina de estados: no hay doble devolución.
+    expect(() => store.updateOrderStatus(admin.employee.id, created.orderIds[0]!, "cancelled")).toThrow("no está permitido");
+    expect(store.publicState().products.find(product => product.id === burger.id)?.stock).toBe(burgerStock);
+  });
+
   it("migra un archivo JSON heredado hacia SQLite sin perder datos operativos", () => {
     const directory = mkdtempSync(join(tmpdir(), "uastasi-legacy-"));
     tempDirectories.push(directory);
@@ -237,6 +305,7 @@ describe("LocalPosStore", () => {
       tables: [], orders: [], deliveries: [], sales: [], shifts: [], cashMovements: [], inventoryMovements: [], attendance: [], audit: [], counters: { order: 0, delivery: 0, sale: 0, shift: 0 },
     }), "utf8");
     const store = new LocalPosStore(legacyPath);
+    openedStores.push(store);
     store.initialize();
 
     expect(existsSync(join(directory, "pos.db"))).toBe(true);

@@ -49,7 +49,7 @@ describe("Socket.io POS local", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const anonymous = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
-    cleanup.push(() => { anonymous.disconnect(); io.close(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+    cleanup.push(() => { anonymous.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
     let stateReceived = false;
     anonymous.on("pos:state", () => { stateReceived = true; });
     await connected(anonymous);
@@ -69,7 +69,7 @@ describe("Socket.io POS local", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const station = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
-    cleanup.push(() => { station.disconnect(); io.close(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+    cleanup.push(() => { station.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
     await connected(station);
     for (let attempt = 0; attempt < 5; attempt += 1) await expect(emit(station, "auth:pin", { pin: "9999" })).rejects.toThrow("PIN inválido");
 
@@ -87,7 +87,7 @@ describe("Socket.io POS local", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const admin = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
-    cleanup.push(() => { admin.disconnect(); io.close(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+    cleanup.push(() => { admin.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
     await connected(admin);
     await emit(admin, "auth:pin", { pin: "1234" });
     const product = store.publicState().products.find(item => item.type === "sellable")!;
@@ -112,7 +112,7 @@ describe("Socket.io POS local", () => {
     const url = `http://127.0.0.1:${port}`;
     const cashier = createClient(url, { transports: ["websocket"], forceNew: true });
     const kitchen = createClient(url, { transports: ["websocket"], forceNew: true });
-    cleanup.push(() => { cashier.disconnect(); kitchen.disconnect(); io.close(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+    cleanup.push(() => { cashier.disconnect(); kitchen.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
     await Promise.all([connected(cashier), connected(kitchen)]);
     await emit(cashier, "auth:pin", { pin: "2222" });
     await emit(kitchen, "auth:pin", { pin: "4444" });
@@ -137,7 +137,7 @@ describe("Socket.io POS local", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const cashier = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
-    cleanup.push(() => { cashier.disconnect(); io.close(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+    cleanup.push(() => { cashier.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
     await connected(cashier);
     await emit(cashier, "auth:pin", { pin: "2222" });
     const state = store.publicState();
@@ -165,7 +165,7 @@ describe("Socket.io POS local", () => {
     const address = server.address();
     const port = typeof address === "object" && address ? address.port : 0;
     const admin = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
-    cleanup.push(() => { admin.disconnect(); io.close(); server.close(); rmSync(directory, { recursive: true, force: true }); });
+    cleanup.push(() => { admin.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
     await connected(admin);
     await emit(admin, "auth:pin", { pin: "1234" });
     const backup = await emit<{ fileName: string }>(admin, "backup:create", {});
