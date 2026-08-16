@@ -69,7 +69,7 @@ export async function startServer() {
   posStore.setServerPort(port);
   await new Promise<void>(resolve => server.listen(port, resolve));
   console.log(`Server running on http://localhost:${port}/`);
-  return { server, port };
+  return { server, port, posStore };
 }
 
 if (process.env.UASTASI_EMBEDDED !== "true") {

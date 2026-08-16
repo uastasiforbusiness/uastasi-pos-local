@@ -51,14 +51,23 @@ function formatDate(value: string) {
   return new Intl.DateTimeFormat("es", { hour: "2-digit", minute: "2-digit", day: "2-digit", month: "short" }).format(new Date(value));
 }
 
+function escapeHtml(value: string) {
+  return String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]!);
+}
+
 function printOperationalTicket(state: PosState, sale: Sale) {
+  // Todo valor dinámico (negocio, productos, labels, disclaimer) se escapa antes de armar el HTML
+  // del ticket: un nombre de producto con <script> debe imprimirse como texto, no ejecutarse.
   const orders = state.orders.filter(order => sale.orderIds.includes(order.id));
-  const lines = orders.flatMap(order => order.items).map(item => `<tr><td>${item.qty}× ${item.name}</td><td style="text-align:right">${money(item.price * item.qty, state.settings.currency)}</td></tr>`).join("");
-  const paymentRows = sale.payments.map((payment, index) => `<tr><td>${payment.label || `Aportación ${index + 1}`} · ${paymentLabel[payment.method]}</td><td style="text-align:right">${money(payment.amount, state.settings.currency)}</td></tr>`).join("");
+  const lines = orders.flatMap(order => order.items).map(item => `<tr><td>${item.qty}× ${escapeHtml(item.name)}</td><td style="text-align:right">${escapeHtml(money(item.price * item.qty, state.settings.currency))}</td></tr>`).join("");
+  const paymentRows = sale.payments.map((payment, index) => `<tr><td>${escapeHtml(payment.label || `Aportación ${index + 1}`)} · ${paymentLabel[payment.method]}</td><td style="text-align:right">${escapeHtml(money(payment.amount, state.settings.currency))}</td></tr>`).join("");
   const popup = window.open("", "uastasi-ticket", "width=380,height=620");
   if (!popup) return;
-  popup.document.write(`<!doctype html><html><head><title>${sale.code}</title><style>@page{size:80mm auto;margin:4mm}body{font-family:Arial,sans-serif;padding:0;font-size:12px;color:#111;width:72mm}h1{font-size:18px;margin:0 0 4px}p{margin:4px 0;color:#444}table{width:100%;border-collapse:collapse;margin:14px 0}td{padding:5px 0;border-bottom:1px dashed #bbb}.total{font-size:16px;font-weight:bold}.note{border-top:1px solid #111;margin-top:16px;padding-top:8px;font-size:10px}.payment-title{font-weight:bold;padding-top:12px}</style></head><body><h1>${state.settings.businessName}</h1><p>Ticket ${sale.code} · ${formatDate(sale.createdAt)}</p><p>Pago: ${paymentLabel[sale.paymentMethod]}</p><table>${lines}</table><table><tr><td>Subtotal</td><td style="text-align:right">${money(sale.subtotal, state.settings.currency)}</td></tr><tr><td>Impuesto</td><td style="text-align:right">${money(sale.tax, state.settings.currency)}</td></tr><tr class="total"><td>Total</td><td style="text-align:right">${money(sale.total, state.settings.currency)}</td></tr><tr><td class="payment-title" colspan="2">Desglose de pago</td></tr>${paymentRows}</table><p class="note">${state.settings.ticketDisclaimer}</p><script>window.onload=()=>{window.print();window.close()}</script></body></html>`);
-  popup.document.close();
+  popup.document.documentElement.innerHTML = `<!doctype html><html><head><title>${escapeHtml(sale.code)}</title><style>@page{size:80mm auto;margin:4mm}body{font-family:Arial,sans-serif;padding:0;font-size:12px;color:#111;width:72mm}h1{font-size:18px;margin:0 0 4px}p{margin:4px 0;color:#444}table{width:100%;border-collapse:collapse;margin:14px 0}td{padding:5px 0;border-bottom:1px dashed #bbb}.total{font-size:16px;font-weight:bold}.note{border-top:1px solid #111;margin-top:16px;padding-top:8px;font-size:10px}.payment-title{font-weight:bold;padding-top:12px}</style></head><body><h1>${escapeHtml(state.settings.businessName)}</h1><p>Ticket ${escapeHtml(sale.code)} · ${formatDate(sale.createdAt)}</p><p>Pago: ${paymentLabel[sale.paymentMethod]}</p><table>${lines}</table><table><tr><td>Subtotal</td><td style="text-align:right">${escapeHtml(money(sale.subtotal, state.settings.currency))}</td></tr><tr><td>Impuesto</td><td style="text-align:right">${escapeHtml(money(sale.tax, state.settings.currency))}</td></tr><tr class="total"><td>Total</td><td style="text-align:right">${escapeHtml(money(sale.total, state.settings.currency))}</td></tr><tr><td class="payment-title" colspan="2">Desglose de pago</td></tr>${paymentRows}</table><p class="note">${escapeHtml(state.settings.ticketDisclaimer)}</p></body></html>`;
+  popup.document.title = sale.code;
+  const script = popup.document.createElement("script");
+  script.textContent = "window.onload=()=>{window.print();window.close()}";
+  popup.document.body.appendChild(script);
 }
 
 function minutesSince(value: string) {
@@ -115,23 +124,26 @@ export default function Home() {
 
   useEffect(() => {
     const onState = (next: PosState) => setState(next);
-    const onConnect = () => setConnected(true);
+    const stored = sessionStorage.getItem("uastasi-local-session");
+    const resumeStoredSession = (selectView = false) => {
+      if (!stored) return;
+      try {
+        requestPos<Session>("auth:resume", { token: (JSON.parse(stored) as Session).token }).then(active => {
+          setSession(active);
+          if (selectView) setView(defaultViewByRole[active.employee.role]);
+        }).catch(() => sessionStorage.removeItem("uastasi-local-session"));
+      } catch { sessionStorage.removeItem("uastasi-local-session"); }
+    };
+    // Al reconectarse el servidor (caída, reinicio), la estación recupera su sesión sola
+    // en lugar de quedar con la interfaz viva pero sin sesión operativa.
+    const onConnect = () => { setConnected(true); resumeStoredSession(); };
     const onDisconnect = () => setConnected(false);
     const onSessionExpired = () => { sessionStorage.removeItem("uastasi-local-session"); setSession(null); setCart([]); setView("pos"); notify("El servidor restauró un respaldo. Ingresa tu PIN nuevamente."); };
     posSocket.on("pos:state", onState);
     posSocket.on("connect", onConnect);
     posSocket.on("disconnect", onDisconnect);
     posSocket.on("auth:expired", onSessionExpired);
-    const stored = sessionStorage.getItem("uastasi-local-session");
-    if (stored) {
-      try {
-        const parsed = JSON.parse(stored) as Session;
-        requestPos<Session>("auth:resume", { token: parsed.token }).then(active => {
-          setSession(active);
-          setView(defaultViewByRole[active.employee.role]);
-        }).catch(() => sessionStorage.removeItem("uastasi-local-session"));
-      } catch { sessionStorage.removeItem("uastasi-local-session"); }
-    }
+    resumeStoredSession(true);
     return () => {
       posSocket.off("pos:state", onState); posSocket.off("connect", onConnect); posSocket.off("disconnect", onDisconnect); posSocket.off("auth:expired", onSessionExpired);
     };
@@ -141,7 +153,7 @@ export default function Home() {
   const categories = useMemo(() => ["Todas", ...Array.from(new Set((state?.products || []).filter(product => product.active && product.type === "sellable").map(product => product.category)))], [state]);
   const filteredProducts = useMemo(() => (state?.products || []).filter(product => product.active && product.type === "sellable" && product.stock > 0 && (category === "Todas" || product.category === category) && product.name.toLowerCase().includes(search.toLowerCase())), [state, category, search]);
   const cartSubtotal = cart.reduce((total, line) => total + line.product.price * line.qty, 0) + (mode === "delivery" ? state?.settings.deliveryFee || 0 : 0);
-  const cartTax = cartSubtotal * (state?.settings.taxRate || 0.1);
+  const cartTax = cartSubtotal * (state?.settings.taxRate ?? 0.16);
   const cartTotal = cartSubtotal + cartTax;
 
   async function login(event?: FormEvent) {

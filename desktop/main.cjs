@@ -10,12 +10,36 @@ function dataFilePath() {
   return path.join(app.getPath("userData"), "data", "uastasi-pos.local.json");
 }
 
+function activationFilePath() {
+  return path.join(app.getPath("userData"), "initial-activation.json");
+}
+
+function activationCompletedPath() {
+  return path.join(app.getPath("userData"), "activation-complete.json");
+}
+
 function initialPinInfo() {
-  const filePath = path.join(app.getPath("userData"), "initial-activation.json");
+  // Una vez completada la activación, el PIN inicial ya no debe existir en disco.
+  if (fs.existsSync(activationCompletedPath())) return { pin: "", created: false };
+  const filePath = activationFilePath();
   if (fs.existsSync(filePath)) return { pin: JSON.parse(fs.readFileSync(filePath, "utf8")).pin, created: false };
   const pin = String(Math.floor(1000 + Math.random() * 9000));
   fs.writeFileSync(filePath, JSON.stringify({ pin, createdAt: new Date().toISOString() }), { mode: 0o600 });
   return { pin, created: true };
+}
+
+// Elimina el archivo con el PIN inicial en cuanto la instalación quedó activada
+// y deja un marcador sin datos sensibles para no regenerar PINes.
+function purgeInitialPinOnce(posStore) {
+  if (!posStore || !fs.existsSync(activationFilePath())) return;
+  try {
+    if (posStore.publicState().settings.setupCompleted) {
+      fs.unlinkSync(activationFilePath());
+      fs.writeFileSync(activationCompletedPath(), JSON.stringify({ completedAt: new Date().toISOString() }));
+    }
+  } catch {
+    // Si el servidor aún no responde, se reintenta en el siguiente intervalo.
+  }
 }
 
 function serverUrl() {
@@ -81,12 +105,30 @@ async function startLocalPos() {
   const initialPin = initialPinInfo();
   process.env.NODE_ENV = "production";
   process.env.UASTASI_EMBEDDED = "true";
-  process.env.UASTASI_INITIAL_ADMIN_PIN = initialPin.pin;
+  if (initialPin.pin) process.env.UASTASI_INITIAL_ADMIN_PIN = initialPin.pin;
   process.env.POS_DATA_FILE = dataFilePath();
   process.env.UASTASI_STATIC_DIR = path.join(appRoot, "dist", "public");
   fs.mkdirSync(path.dirname(process.env.POS_DATA_FILE), { recursive: true });
-  const serverModule = await import(path.join(appRoot, "dist", "index.js"));
+  let serverModule;
+  try {
+    serverModule = await import(path.join(appRoot, "dist", "index.js"));
+  } catch (error) {
+    // Instalación sin los archivos del servidor: mensaje claro en vez del stack crudo.
+    const detail = String(error?.code) === "ERR_MODULE_NOT_FOUND"
+      ? "Faltan archivos del servidor local (dist/index.js). Reinstala Uastasi POS Local para reparar la instalación."
+      : error instanceof Error ? error.stack || error.message : String(error);
+    await dialog.showMessageBox({ type: "error", title: "Instalación dañada", message: "No se pudo iniciar el servidor local.", detail });
+    app.quit();
+    throw error;
+  }
   runtime = await serverModule.startServer();
+  // Mientras exista el archivo del PIN inicial se vigila la activación para eliminarlo.
+  if (fs.existsSync(activationFilePath())) {
+    const purgeTimer = setInterval(() => {
+      purgeInitialPinOnce(runtime?.posStore);
+      if (!fs.existsSync(activationFilePath())) clearInterval(purgeTimer);
+    }, 10_000);
+  }
   return initialPin;
 }
 

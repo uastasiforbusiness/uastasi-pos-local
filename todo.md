@@ -70,21 +70,21 @@
 ## Fase 1 — Correcciones críticas (bloquea el piloto)
 
 <!-- Detalle en docs/plan-correcciones-ocr.md (hallazgos OCR commit befdaec) -->
-- [ ] A1: Escapar todo el HTML dinámico del ticket imprimible (XSS por nombre de producto/nota).
-- [ ] A2: Preservar payload corrupto en cuarentena antes de resembrar (initialize destruye estado).
-- [ ] A3: Restaurar stock de productos e insumos al cancelar una comanda, con movimiento de inventario y auditoría.
+- [x] A1: Escapar todo el HTML dinámico del ticket imprimible (XSS por nombre de producto/nota).
+- [x] A2: Preservar payload corrupto en cuarentena antes de resembrar (initialize destruye estado).
+- [x] A3: Restaurar stock de productos e insumos al cancelar una comanda, con movimiento de inventario y auditoría.
 - [ ] Probar por Socket.io que una comanda cancelada devuelve exactamente el stock consumido.
-- [ ] B1: Sal aleatoria por empleado en el hash scrypt del PIN, migrando formatos viejos en el login.
-- [ ] B2: Contar PINes legacy restantes y eliminar el código legacy cuando lleguen a cero.
-- [ ] B3: Borrar el archivo de activación con el PIN inicial tras completar la configuración en Electron.
-- [ ] B4: Rate limit de PIN por estación (socket) en vez de solo por IP, con capa secundaria por IP.
-- [ ] C1: Corregir el fallback de impuesto del cliente (0.1 vs 0.16) y no mostrar totales sin estado.
-- [ ] C2: Re-autenticar automáticamente la estación al reconectarse el socket.
-- [ ] C3: Acotar las ventas del corte de caja por turno y definir política de ventas fuera de turno.
-- [ ] C4: Mostrar diálogo claro de instalación dañada si falta dist en Electron.
-- [ ] Decidir y documentar el runtime de SQLite (Node 24 con node:sqlite estable, o better-sqlite3).
-- [ ] Eliminar lastre de la plantilla: _core no usado, componentes Manus, dependencias no usadas, dist/, data/*.db y *.bak del árbol.
-- [ ] Verificar build, instalador NSIS y pruebas en verde después de la limpieza.
+- [x] B1: Sal aleatoria por empleado en el hash scrypt del PIN, migrando formatos viejos en el login.
+- [x] B2: Contar PINes legacy restantes y eliminar el código legacy cuando lleguen a cero.
+- [x] B3: Borrar el archivo de activación con el PIN inicial tras completar la configuración en Electron.
+- [x] B4: Rate limit de PIN por estación (socket) en vez de solo por IP, con capa secundaria por IP.
+- [x] C1: Corregir el fallback de impuesto del cliente (0.1 vs 0.16) y no mostrar totales sin estado.
+- [x] C2: Re-autenticar automáticamente la estación al reconectarse el socket.
+- [x] C3: Acotar las ventas del corte de caja por turno y definir política de ventas fuera de turno.
+- [x] C4: Mostrar diálogo claro de instalación dañada si falta dist en Electron.
+- [x] Decidir y documentar el runtime de SQLite (Node 24 con node:sqlite estable, o better-sqlite3).
+- [x] Eliminar lastre de la plantilla: _core no usado, componentes Manus, dependencias no usadas, dist/, data/*.db y *.bak del árbol.
+- [x] Verificar build, instalador NSIS y pruebas en verde después de la limpieza.
 
 ## Fase 2 — Núcleo de dominio y eventos
 

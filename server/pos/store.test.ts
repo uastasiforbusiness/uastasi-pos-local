@@ -93,6 +93,8 @@ describe("LocalPosStore", () => {
     // Venta cobrada ANTES de abrir el turno: no debe sumarse al efectivo esperado.
     store.createOrder(cashier.employee.id, { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
     store.checkoutTable(cashier.employee.id, table.id, "cash");
+    const rawStore = store as unknown as { data: { sales: Array<{ createdAt: string }> } };
+    rawStore.data.sales[0]!.createdAt = new Date(Date.now() - 60_000).toISOString();
     store.openShift(cashier.employee.id, 100);
     const close = store.closeShift(cashier.employee.id, 100);
     expect(close.expected).toBe(100);
