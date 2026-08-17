@@ -2,8 +2,10 @@ import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, dirname, resolve } from "node:path";
+import { ConfigurationService, type ConfigurationActor, type ConfigurationEventPort, type ConfigurationValue } from "./configuration";
+import { SqliteConfigurationRepository } from "./configurationRepository";
 
-type SqliteStatement = { get: () => unknown; run: (...params: unknown[]) => unknown };
+type SqliteStatement = { get: (...params: unknown[]) => unknown; all?: (...params: unknown[]) => unknown[]; run: (...params: unknown[]) => unknown };
 type SqliteDatabase = { exec: (sql: string) => void; prepare: (sql: string) => SqliteStatement; close: () => void };
 const require = createRequire(import.meta.url);
 const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => SqliteDatabase };
@@ -304,6 +306,9 @@ export class LocalPosStore {
   private readonly dataPath: string;
   private readonly legacyJsonPath: string;
   private db: SqliteDatabase | null = null;
+  private configurationRepository: SqliteConfigurationRepository | null = null;
+  private configurationService: ConfigurationService | null = null;
+  private readonly configurationListeners = new Set<(event: Parameters<ConfigurationEventPort["publish"]>[0]) => void>();
   private readonly startedAt = now();
   private connectedStations = 0;
   private serverPort = 3000;
@@ -318,21 +323,52 @@ export class LocalPosStore {
     this.db = null;
   }
 
+  private initializeConfigurationService() {
+    this.configurationRepository = new SqliteConfigurationRepository(this.db!);
+    this.configurationService = new ConfigurationService(
+      this.configurationRepository,
+      { append: (actor, event, detail) => this.audit(actor.id, event, detail) },
+      { publish: event => this.configurationListeners.forEach(listener => listener(event)) },
+    );
+    this.configurationService.initialize();
+  }
+
   initialize() {
     this.openDatabase();
+    this.initializeConfigurationService();
     const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     let recoveredFromCorruptState = false;
     if (saved?.payload) {
-      try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); return; }
+      try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); }
       catch {
         this.quarantineCorruptState(saved.payload);
         recoveredFromCorruptState = true;
       }
     }
-    this.data = this.loadLegacyJson() || seedData();
+    if (!saved?.payload || recoveredFromCorruptState) this.data = this.loadLegacyJson() || seedData();
     if (existsSync(this.legacyJsonPath)) this.audit("Sistema", "MIGRACIÓN", "Datos migrados desde el archivo JSON local a SQLite.");
     if (recoveredFromCorruptState) this.audit("Sistema", "RECUPERACIÓN", "El estado guardado estaba corrupto; se preservó en la carpeta recovered y se creó una base nueva.");
+    this.ensureBusinessConfigurationRevision();
     this.persist();
+  }
+
+  private ensureBusinessConfigurationRevision() {
+    if (!this.configurationService || !this.configurationRepository) return;
+    const values: Record<string, ConfigurationValue> = {
+      businessName: this.data.settings.businessName,
+      profile: this.data.settings.profile,
+      taxRate: this.data.settings.taxRate,
+      currency: this.data.settings.currency,
+      deliveryFee: this.data.settings.deliveryFee,
+      ticketDisclaimer: this.data.settings.ticketDisclaimer,
+      lanAddress: this.data.settings.lanAddress,
+      setupCompleted: this.data.settings.setupCompleted,
+      features: this.data.settings.features as unknown as ConfigurationValue,
+    };
+    if (!this.configurationRepository.getActive("business")) {
+      const systemActor: ConfigurationActor = { id: "system", role: "system", source: "system" };
+      this.configurationService.initializeNamespace("business", values, systemActor);
+    }
   }
 
   private quarantineCorruptState(payload: string) {
@@ -470,6 +506,36 @@ export class LocalPosStore {
     this.serverPort = Math.max(1, Math.floor(Number(port) || 3000));
   }
 
+  subscribeConfiguration(listener: (event: Parameters<ConfigurationEventPort["publish"]>[0]) => void) {
+    this.configurationListeners.add(listener);
+    this.flushPendingConfigurationEvents();
+    return () => this.configurationListeners.delete(listener);
+  }
+
+  private flushPendingConfigurationEvents() {
+    if (!this.configurationRepository) return;
+    for (const event of this.configurationRepository.listPendingEvents()) {
+      this.configurationListeners.forEach(listener => listener(event));
+      this.configurationRepository.markEventPublished(event.id, now());
+    }
+  }
+
+  getConfigurationService() {
+    if (!this.configurationService) throw new Error("El servicio de configuración todavía no está inicializado.");
+    return this.configurationService;
+  }
+
+  getBusinessConfiguration(employeeId: string) {
+    this.hasRole(employeeId, ["admin"]);
+    return this.getConfigurationService().getActiveSnapshot("business");
+  }
+
+  listBusinessConfigurationRevisions(employeeId: string) {
+    this.hasRole(employeeId, ["admin"]);
+    if (!this.configurationRepository) throw new Error("El repositorio de configuración todavía no está inicializado.");
+    return this.configurationRepository.listRevisions("business");
+  }
+
   createBackup(employeeId: string) {
     const actor = this.hasRole(employeeId, ["admin"]);
     if (!this.db) throw new Error("La base local todavía no está disponible.");
@@ -502,13 +568,46 @@ export class LocalPosStore {
     this.db = null;
     copyFileSync(backupPath, this.dataPath);
     this.openDatabase();
+    this.initializeConfigurationService();
     const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     if (!saved?.payload) throw new Error("El respaldo no contiene datos válidos.");
     this.data = this.normalizeData(JSON.parse(saved.payload) as Data);
     this.sessions.clear();
     this.audit(actor.name, "RESTAURACIÓN", `Restauró el respaldo ${safeFileName}.`);
+    this.ensureBusinessConfigurationRevision();
     this.persist();
     return this.publicState();
+  }
+
+  private businessConfigurationValues(settings: BusinessSettings): Record<string, ConfigurationValue> {
+    return {
+      businessName: settings.businessName,
+      profile: settings.profile,
+      taxRate: settings.taxRate,
+      currency: settings.currency,
+      deliveryFee: settings.deliveryFee,
+      ticketDisclaimer: settings.ticketDisclaimer,
+      lanAddress: settings.lanAddress,
+      setupCompleted: settings.setupCompleted,
+      features: settings.features as unknown as ConfigurationValue,
+    };
+  }
+
+  private publishBusinessConfigurationShadow(actor: Employee, settings: BusinessSettings, reason: string) {
+    if (!this.configurationService || process.env.UASTASI_CONFIG_WRITE_MODE === "legacy") return;
+    try {
+      const active = this.configurationRepository?.getActive("business");
+      this.configurationService.publish({
+        namespace: "business",
+        values: this.businessConfigurationValues(settings),
+        expectedRevision: active?.revisionNumber || 0,
+        reason,
+      }, { id: actor.id, role: actor.role, source: "socket" });
+    } catch (error) {
+      this.audit(actor.name, "CONFIGURATION_SHADOW_DIVERGENCE", error instanceof Error ? error.message : "No se pudo sincronizar la configuración revisionada.");
+    } finally {
+      this.persist();
+    }
   }
 
   configureBusiness(employeeId: string, input: { businessName: string; profile: BusinessProfile; taxRate: number; deliveryFee: number; lanAddress?: string }) {
@@ -524,8 +623,10 @@ export class LocalPosStore {
     const preset = profileDefaults[input.profile];
     this.data.tables = tablesForProfile(input.profile);
     this.data.settings = { ...this.data.settings, businessName: input.businessName.trim(), profile: input.profile, features: { ...preset.features }, taxRate, deliveryFee, lanAddress: input.lanAddress?.trim() || "", setupCompleted: true };
-    this.audit(actor.name, "CONFIGURACIÓN", `Aplicó el perfil ${preset.label}.`);
+    const reason = `Aplicó el perfil ${preset.label}.`;
+    this.audit(actor.name, "CONFIGURACIÓN", reason);
     this.persist();
+    this.publishBusinessConfigurationShadow(actor, this.data.settings, reason);
     return this.data.settings;
   }
 
@@ -547,12 +648,19 @@ export class LocalPosStore {
 
   publicState() {
     const publicEmployees = this.data.employees.map(({ pinHash: _pinHash, ...employee }) => employee);
+    const businessConfiguration = this.configurationService?.getActiveSnapshot("business");
     const activeTableIds = new Set(this.data.orders.filter(order => order.tableId && order.status !== "cancelled" && order.paymentStatus === "unpaid").map(order => order.tableId));
     const tables = this.data.tables.map(table => ({ ...table, status: activeTableIds.has(table.id) ? "occupied" as const : "free" as const }));
     const reports = this.buildReports();
     const openShift = this.data.shifts.find(shift => shift.status === "open") || null;
     return {
       settings: this.data.settings,
+      configuration: {
+        mode: process.env.UASTASI_CONFIG_WRITE_MODE === "legacy" ? "legacy" : "shadow",
+        activeRevision: businessConfiguration?.revisionNumber || 0,
+        checksum: businessConfiguration?.checksum || null,
+        source: businessConfiguration?.source || "legacy",
+      },
       employees: publicEmployees,
       permissions: Object.fromEntries((["admin", "cashier", "waiter", "kitchen", "courier"] as Role[]).map(role => [role, rolePermissions(role)])),
       products: this.data.products,

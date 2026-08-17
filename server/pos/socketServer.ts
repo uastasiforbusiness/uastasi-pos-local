@@ -82,6 +82,11 @@ function bindAction(socket: Socket, event: string, handler: (payload: any, sessi
 export function registerPosSocket(io: Server, store: LocalPosStore) {
   const pinAttempts = new Map<string, PinAttempt>();
   const ipAttempts = new Map<string, PinAttempt>();
+  store.subscribeConfiguration(event => {
+    for (const station of Array.from(io.sockets.sockets.values())) {
+      if (station.data.posSession) station.emit("settings:changed", event);
+    }
+  });
   io.on("connection", socket => {
     socket.data.posSession = null;
     const getSession = () => (socket.data.posSession as LocalSession | null) || null;
@@ -119,6 +124,26 @@ export function registerPosSocket(io: Server, store: LocalPosStore) {
       socket.data.posSession = null;
       broadcastState(io, store);
       ack({ ok: true });
+    });
+
+    socket.on("configuration:get", (_payload: unknown, ack: Ack = () => undefined) => {
+      try {
+        const session = getSession();
+        if (!session) throw new Error("Inicia sesión con tu PIN para continuar.");
+        ack({ ok: true, data: store.getBusinessConfiguration(session.employee.id) });
+      } catch (error) {
+        ack({ ok: false, error: error instanceof Error ? error.message : "No fue posible consultar la configuración." });
+      }
+    });
+
+    socket.on("configuration:history", (_payload: unknown, ack: Ack = () => undefined) => {
+      try {
+        const session = getSession();
+        if (!session) throw new Error("Inicia sesión con tu PIN para continuar.");
+        ack({ ok: true, data: store.listBusinessConfigurationRevisions(session.employee.id) });
+      } catch (error) {
+        ack({ ok: false, error: error instanceof Error ? error.message : "No fue posible consultar el historial de configuración." });
+      }
     });
 
     socket.on("disconnect", () => { pinAttempts.delete(pinAttemptKey(socket)); broadcastState(io, store); });

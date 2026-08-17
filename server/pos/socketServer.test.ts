@@ -175,6 +175,39 @@ describe("Socket.io POS local", () => {
     expect(synchronizedState.sales[0]).toMatchObject({ paymentMethod: "mixed", payments: [{ method: "cash", amount: 2, label: "Persona 1" }, { method: "transfer", amount: Number((total - 2).toFixed(2)), label: "Persona 2" }] });
   });
 
+  it("publica cambios de configuración con revisión y checksum a los spokes autenticados", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-settings-event-"));
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    bootstrapStore(store);
+    const server = createServer();
+    const io = new SocketServer(server, { transports: ["websocket"] });
+    registerPosSocket(io, store);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const admin = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
+    const cashier = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => { admin.disconnect(); cashier.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+    await Promise.all([connected(admin), connected(cashier)]);
+    await emit(admin, "auth:pin", { pin: "1234" });
+    await emit(cashier, "auth:pin", { pin: "2222" });
+    await expect(emit(cashier, "configuration:get", {})).rejects.toThrow("No tienes permiso");
+    await expect(emit(cashier, "configuration:history", {})).rejects.toThrow("No tienes permiso");
+    const snapshot = await emit<any>(admin, "configuration:get", {});
+    const history = await emit<any[]>(admin, "configuration:history", {});
+    expect(snapshot).toMatchObject({ namespace: "business", revisionNumber: expect.any(Number), checksum: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(history.length).toBeGreaterThan(0);
+    const changed = new Promise<any>(resolve => admin.once("settings:changed", resolve));
+
+    await emit(admin, "business:configure", { businessName: "Casa Socket", profile: "restaurant", taxRate: 0.16, deliveryFee: 3 });
+    const event = await changed;
+
+    expect(event).toMatchObject({ type: "configuration.changed", namespace: "business" });
+    expect(event.revisionNumber).toBeGreaterThan(1);
+    expect(event.checksum).toMatch(/^[a-f0-9]{64}$/);
+  });
+
   it("invalida sesiones existentes después de restaurar un respaldo", async () => {
     const directory = mkdtempSync(join(tmpdir(), "uastasi-restore-"));
     const store = new LocalPosStore(join(directory, "pos.json"));
