@@ -1,58 +1,79 @@
 # UastasiProject POS Local
 
-UastasiProject POS Local es una aplicación de punto de venta y gestión de restaurante para operar en una **red local**, sin requerir Internet durante la jornada. Un equipo actúa como servidor del restaurante y las estaciones de caja, meseros, cocina, bar y reparto se conectan desde el navegador mediante la misma red Wi-Fi o cableada.
+POS local para restaurante-bar (**La Recaída Bar**) que opera **100 % offline en LAN**. Un equipo Windows actúa como servidor (Node + SQLite + cola de impresión ESC/POS); caja usa Electron y las estaciones de meseros, cocina/barra y reparto se conectan desde el navegador a la misma red Wi-Fi o cableada. No requiere Internet durante la jornada.
 
-## Funcionalidades incluidas
+> **Estado del repositorio:** el dominio actual vive en `server/pos/store.ts` (blob JSON `pos_state` en SQLite) y la UI en `client/src/pages/Home.tsx`. La migración a módulos, esquema relacional v2, centavos e impresión ESC/POS está planificada en F0–F4. Radiografía real: [`docs/estado-actual-codigo.md`](docs/estado-actual-codigo.md).
 
-| Área | Capacidades iniciales |
+## Documentación oficial
+
+| Documento | Contenido |
 |---|---|
-| Acceso y personal | Acceso por PIN de cuatro dígitos, roles diferenciados, asistencia automática y administración de empleados y PINes. |
-| Operación | Catálogo vendible, búsqueda, categorías, carrito, impuestos, múltiples métodos de pago, mesas, delivery y retiro. |
-| Producción | KDS separado por Cocina y Bar, con estados Pendiente, En preparación y Listo, además de temporizador por comanda. |
-| Control | Apertura, movimientos y corte de caja; productos vendibles e insumos, alertas de stock, kardex, ventas y utilidad aproximada. |
-| Sincronización | Eventos Socket.io emitidos por el servidor local para mantener las estaciones actualizadas en tiempo real. |
+| [`AGENTS.md`](AGENTS.md) | Guía maestra para agentes de IA (`freebuff`, `opencode`, `omp`): reglas inviolables, comandos y mapa de lectura |
+| [`docs/reglas.md`](docs/reglas.md) | **Documento Maestro v1.2**: principios RT-01..RT-20, fronteras, datos, reglas por módulo, permisos, eventos, pruebas P-01..P-30, roadmap y decisiones D-01..D-08 |
+| [`docs/modulo-configuracion.md`](docs/modulo-configuracion.md) | **Especificación v1.1** del panel de administración (15 secciones), modelo de datos, permisos, tRPC y auditoría |
+| [`docs/modulo-impresion.md`](docs/modulo-impresion.md) | **Spec F1** de impresión ESC/POS: cola `print_jobs`, worker serializado por IP, `DLE EOT`, cajón y plantillas exactas |
+| [`docs/esquema-v2.md`](docs/esquema-v2.md) | **DDL SQLite v2** completo, migración v1→v2 y contratos Socket.io/tRPC |
+| [`docs/plan-implementacion-ia.md`](docs/plan-implementacion-ia.md) | Tickets atómicos F0–F4 con archivos, criterios de aceptación y comandos de prueba |
+| [`docs/estado-actual-codigo.md`](docs/estado-actual-codigo.md) | Auditoría honesta del código actual, lastre de plantilla y mapeo a módulos destino |
+| [`docs/architecture-local.md`](docs/architecture-local.md) | Puente operativo: topología LAN, Windows/Electron, datos y respaldos |
+| [`todo.md`](todo.md) | Checklist vivo sincronizado con el plan de tickets |
 
-## Ejecutar dentro de la red local
+## Funcionalidades
 
-La primera instalación de paquetes necesita conexión a Internet. Después de instalar y compilar la aplicación, su operación diaria no depende de Internet.
-
-| Paso | Acción |
+| Área | Capacidades |
 |---|---|
-| 1 | Instala Node.js 22 LTS o compatible y habilita `corepack` en la computadora que será el servidor. |
-| 2 | Copia este proyecto al servidor local y abre una terminal en esa carpeta. |
-| 3 | Ejecuta `corepack enable` y luego `pnpm install --frozen-lockfile`. |
-| 4 | Ejecuta `pnpm build` para crear la versión de producción. |
-| 5 | Ejecuta `pnpm start`. El servidor usará el puerto indicado por `PORT` o el puerto 3000 por defecto. |
-| 6 | Identifica la IP local del servidor con `hostname -I` en Linux o `ipconfig` en Windows. Desde cada estación abre `http://IP_DEL_SERVIDOR:3000`. |
+| Acceso y personal | PIN de 4 dígitos con scrypt + sal, roles, asistencia automática, administración de empleados |
+| Operación | Catálogo vendible, categorías, carrito, impuestos, pagos mixtos/divididos, mesas, delivery y retiro |
+| Producción | KDS de Cocina y Barra con estados Pendiente / En preparación / Listo y temporizador |
+| Control | Caja (apertura, movimientos, corte), inventario con kardex, recetas, alertas de stock, ventas y utilidad aproximada |
+| Respaldos | Copia manual SQLite, restauración con invalidación de sesiones, cuarentena de estado corrupto |
+| Tiempo real | Socket.io local (hoy difunde estado completo; objetivo: eventos incrementales filtrados por rol) |
+| Impresión | Hoy ticket HTML no fiscal; objetivo F1: ESC/POS TCP:9100 con cola y plantillas |
 
-> No uses `localhost` en las tabletas o equipos de las estaciones: `localhost` siempre se refiere al propio dispositivo. Cada estación debe usar la IP local de la computadora que ejecuta el servidor.
+## Comandos
 
-En Windows o Linux, autoriza el puerto elegido en el cortafuegos **solo para la red privada del restaurante**. La computadora servidor debe mantenerse encendida mientras se trabaja. Si se pierde el Wi-Fi local, las estaciones no podrán enviarse cambios entre sí hasta recuperar la conexión; los cambios confirmados ya están guardados en el servidor.
 Requiere Node.js 24 LTS (recomendado) y `pnpm` (`corepack enable`). Node 22 solo es compatible si se arranca con `--experimental-sqlite` (`node:sqlite` sigue experimental allí).
 
-## Aplicación de escritorio para caja (Windows)
-
-La distribución comercial utilizará **Uastasi POS Local** como aplicación de escritorio en la computadora de caja. Al abrirla, la aplicación inicia el servidor local, abre la pantalla de caja y conserva los datos fuera de la carpeta de instalación. Desde **Negocio y servidor** se escribe la IP fija de esa computadora; el sistema muestra entonces la dirección que deberán abrir las estaciones, por ejemplo `http://192.168.1.50:3000`.
-
-| Estación | Forma de uso |
+| Objetivo | Comando |
 |---|---|
-| Computadora de caja | Abre la aplicación de escritorio y utiliza el POS en su ventana principal. |
-| Meseros | En el navegador de teléfono o tableta conectado al Wi-Fi local, abre la dirección LAN mostrada en caja. |
-| Cocina y bar | Abre la misma dirección en una tableta, pantalla o PC y usa su PIN de cocina. |
-| Reparto | Usa el navegador de su teléfono conectado a la red local y entra con PIN de repartidor. |
+| Instalar dependencias | `pnpm install --frozen-lockfile` |
+| Desarrollo | `pnpm dev` |
+| Typecheck | `pnpm check` |
+| Pruebas | `pnpm test` |
+| Build de producción | `pnpm build` |
+| Ejecutar producción | `pnpm start` |
+| Formato | `pnpm format` |
+| Healthcheck SQLite | `node scripts/check-sqlite.mjs` |
+| Electron (sintaxis) | `pnpm desktop:check` |
+| Electron desarrollo | `pnpm desktop:dev` |
+| Instalador Windows (NSIS) | `pnpm desktop:pack:win` |
+| Empaquetado Windows sin instalador | `pnpm desktop:package:dir` |
 
-El código incluye `pnpm desktop:dev` para desarrollo y `pnpm desktop:pack:win` para crear el instalador de Windows. El instalador debe probarse en una computadora Windows real y con una segunda estación conectada a la misma red antes de distribuirlo a un restaurante.
+> `pnpm db:push` corresponde al lastre Drizzle-MySQL de la plantilla; se reemplaza en F0-04. No lo uses todavía.
 
-## Datos y respaldos
+## Ejecutar en la red local
 
-La información de trabajo se guarda en una base SQLite local, normalmente `data/uastasi-pos.local.db` en la computadora servidor. La aplicación de escritorio la conserva en su directorio de datos de Windows, separado de la carpeta de instalación. Ese directorio no se incluye en el repositorio para impedir que se suban datos reales, PINes derivados o movimientos del negocio.
+La primera instalación necesita Internet; la operación diaria no.
 
-El administrador puede crear y restaurar respaldos desde **Negocio y servidor**. Como medida adicional, al terminar la jornada copia una de esas bases a una memoria protegida o ubicación interna segura. Para restaurar un respaldo se cierran las sesiones locales.
+1. Instala Node.js 24 LTS y habilita `corepack` en el equipo servidor.
+2. Copia el proyecto y ejecuta `pnpm install --frozen-lockfile`.
+3. Ejecuta `pnpm build` y luego `pnpm start` (puerto `PORT` o `3000`).
+4. Obtén la IP local (`ipconfig` en Windows, `hostname -I` en Linux).
+5. Desde cada estación abre `http://IP_DEL_SERVIDOR:3000` (nunca `localhost`).
 
-En una instalación comercial nueva no hay PINes predeterminados. La aplicación de escritorio genera y muestra un código de activación único; con él, el administrador debe crear su PIN definitivo y los usuarios iniciales de **Caja** y **Cocina**. La operación queda bloqueada hasta completar ese paso. Si se ejecuta el servidor fuera de la aplicación de escritorio en modo producción, se debe proporcionar `UASTASI_INITIAL_ADMIN_PIN` como variable de entorno de cuatro dígitos antes del primer inicio.
+Autoriza el puerto en el firewall **solo para la red privada**. Reserva la IP del servidor por DHCP. La laptop servidor debe permanecer encendida; usa UPS para laptop + router + switch. Si se pierde el Wi-Fi, los cambios ya confirmados siguen guardados en el servidor.
 
-## Futura sincronización en nube
+## Aplicación de escritorio (Windows)
 
-La primera versión trata el servidor local como fuente de verdad. La siguiente etapa puede incorporar una base de datos central y un registro de eventos para respaldar, consultar a distancia y consolidar sucursales. Esa evolución debe definir explícitamente el proveedor, control de accesos, cifrado, cadencia de respaldo y reglas de resolución de conflictos; no debe sustituir la operación LAN actual sin una migración planificada.
+`pnpm desktop:dev` compila y abre la ventana de caja; `pnpm desktop:pack:win` genera el instalador NSIS en `release/`. La app inicia el servidor embebido y guarda los datos en el directorio de datos del usuario (`%APPDATA%`), fuera de la carpeta de instalación. El menú **Uastasi POS** muestra las direcciones LAN, la ubicación de datos y el autostart de Windows. Detalle en [`desktop/README.md`](desktop/README.md) y [`docs/architecture-local.md`](docs/architecture-local.md).
 
-Consulta [`docs/architecture-local.md`](docs/architecture-local.md) para ver la estructura de eventos y la estrategia de evolución técnica.
+## Datos, activación y respaldos
+
+- Base SQLite local: `data/uastasi-pos.local.db` (o `POS_DATA_FILE`). En Electron vive en `userData/data/`.
+- `data/`, `*.db`, `dist/` y `release/` están en `.gitignore` para no subir datos reales.
+- Instalación nueva sin PINes predeterminados: Electron genera un código de activación único; fuera de Electron en producción se exige `UASTASI_INITIAL_ADMIN_PIN`. La operación queda bloqueada hasta completar la activación inicial.
+- Respaldos manuales en `backups/`; restaurar invalida todas las sesiones y sockets activos. El objetivo F3 añade respaldo automático cada 15 min, al cierre de turno y copia externa diaria.
+
+## Alcance futuro
+
+Fuera del núcleo LAN y en fases posteriores (`F5+`): adaptador de terminal de pagos, módulo fiscal CFDI, outbox a nube/sucursales, fusión de cuentas, combos y editor visual de mesas. Ver [`docs/reglas.md`](docs/reglas.md) §12.

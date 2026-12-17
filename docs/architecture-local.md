@@ -1,46 +1,57 @@
-# Arquitectura local de UastasiProject POS
+# Arquitectura local — Puente de documentación
 
-## Propósito
+> **Estado:** documento puente. La fuente de verdad normativa es `docs/reglas.md` v1.2. El inventario real del código está en `docs/estado-actual-codigo.md`. Este archivo conserva solo la información operativa de red y Windows que antes vivía en el README.
 
-La primera versión se ejecutará en una computadora local designada como **servidor del restaurante**. Esa computadora conservará la información operativa y ofrecerá la aplicación a los equipos conectados a la misma red Wi-Fi o cableada. No se requieren servicios externos para iniciar sesión, registrar pedidos ni sincronizar las estaciones.
+## 1. Topología LAN (sin Internet en operación)
 
-## Componentes de la operación local
+```text
+Router LAN dedicado (sin internet en operación)
+├── Laptop servidor + caja  ── Ethernet ── IP fija
+│   ├── Node.js (server + SQLite + cola de impresión)
+│   └── UI Caja (Electron kiosk)
+├── Touch screen comandero  ── Wi-Fi 5 GHz ── navegador kiosk
+├── Impresora 1: cocina     ── Ethernet ── IP fija ── TCP:9100
+├── Impresora 2: barra      ── Ethernet ── IP fija ── TCP:9100
+└── Impresora 3: ticket caja── Ethernet ── IP fija ── TCP:9100 + cajón RJ11
+```
 
-| Componente | Responsabilidad | Dependencia de Internet |
-|---|---|---|
-| Servidor local Node.js | Sirve la interfaz, procesa reglas de negocio y conserva los datos del restaurante. | Ninguna durante la operación. |
-| Base SQLite local | Mantiene empleados, productos, mesas, órdenes, turnos, inventario y auditoría. Cada cambio se confirma dentro de una transacción y utiliza registro WAL. | Ninguna. |
-| Respaldos locales | Crea copias restaurables de la base desde Administración sin requerir servicios externos. | Ninguna. |
-| Socket.io | Envía eventos y actualizaciones de estado entre las estaciones conectadas a la red local. | Ninguna. |
-| Navegador de cada estación | Ejecuta la interfaz de caja, mesero, cocina, bar o reparto según su PIN. | Solo necesita alcanzar la dirección IP local del servidor. |
+- La primera instalación de paquetes necesita Internet. La operación diaria no.
+- El servidor usa el puerto de `PORT` o `3000` por defecto (busca el siguiente libre hasta +20).
+- Cada estación abre `http://IP_DEL_SERVIDOR:3000` (nunca `localhost`).
+- Autorizar el puerto en el firewall **solo para la red privada**.
+- Reservar la IP del servidor por DHCP (`RN-CFG-05`).
+- UPS obligatorio para laptop + router + switch.
+- Assets 100 % locales: cero CDNs.
 
-> La computadora que aloja el servidor debe permanecer encendida mientras el restaurante opera. Si se interrumpe la red local, las estaciones no podrán sincronizarse entre sí hasta que se restaure la conexión; los datos ya confirmados continúan en el servidor local.
+## 2. Aplicación de escritorio (Windows)
 
-## Flujo en tiempo real
+- `desktop/main.cjs` inicia el servidor embebido (`dist/index.js`) y abre la ventana de caja.
+- Datos en `%APPDATA%` (userData) de la app, fuera de la carpeta de instalación: `data/uastasi-pos.local.db` (el código actual pasa `.json` y el store lo convierte a `.db`; F0 lo corrige a `.db` explícito).
+- PIN inicial de activación en `initial-activation.json`; se purga al completar el onboarding (`RN-CFG-02`).
+- Menú: abrir POS, abrir en navegador, mostrar direcciones LAN, autostart en Windows, ubicación de datos.
+- Comandos: `pnpm desktop:dev`, `pnpm desktop:check`, `pnpm desktop:pack:win` (instalador NSIS en `release/`), `pnpm desktop:package:dir`.
+- El instalador debe probarse en una computadora Windows limpia y con una segunda estación LAN antes de distribuirlo.
 
-Cada estación se conecta al servidor mediante Socket.io. Tras autenticar un PIN, recibe un estado filtrado por sus permisos. Las acciones relevantes —crear una comanda, enviar un producto a bar o cocina, mover una orden a preparación o listo, asignar un reparto y cerrar una caja— se validan en el servidor. Cuando una acción se confirma, el servidor persiste el cambio y emite una actualización a las estaciones correspondientes.
+## 3. Datos y respaldos
 
-| Evento operativo | Emisor habitual | Receptores | Resultado esperado |
-|---|---|---|---|
-| `order:created` | Caja o mesero | Cocina, bar y administración | La orden aparece inmediatamente en la columna Pendiente de la estación asignada. |
-| `order:statusChanged` | Cocina o bar | Mesero, caja, delivery y administración | El estado de producción se actualiza sin recargar la pantalla. |
-| `delivery:updated` | Caja, mesero o repartidor | Delivery y administración | El pedido refleja asignación y avance de ruta. |
-| `pos:state` | Servidor local | Estación conectada | Se entrega un estado coherente después de una acción o reconexión. |
+- Base SQLite local en `data/uastasi-pos.local.db` (o `POS_DATA_FILE`).
+- Respaldos manuales en `backups/` junto a la base; restauración invalida sesiones y sockets (`RN-BAK-03`).
+- En una instalación comercial nueva no hay PINes predeterminados: Electron genera un código de activación único; fuera de Electron en producción se exige `UASTASI_INITIAL_ADMIN_PIN`.
+- `data/`, `*.db`, `*.bak`, `dist/`, `release/` están en `.gitignore`.
 
-## Seguridad y roles
+## 4. Dónde está cada cosa
 
-Los PINes no se exponen al cliente como una lista de credenciales. La verificación se hace en el servidor, que crea una sesión local identificada por token. El servidor aplica los permisos en cada acción; ocultar una opción en la interfaz no sustituye la validación de permisos.
-
-| Rol | Operación inicial autorizada |
+| Necesitas… | Lee |
 |---|---|
-| Administrador | Acceso completo, configuración, personal, inventario, reportes y auditoría. |
-| Cajero | POS, cobros, delivery, caja, ventas y reportes operativos. |
-| Mesero | POS, apertura de mesas y envío de comandas. |
-| Cocinero | KDS de cocina o bar y avance de estado de comandas. |
-| Repartidor | Consulta y actualización de pedidos asignados para entrega. |
+| Reglas de negocio, fronteras, eventos, roadmap | `docs/reglas.md` v1.2 |
+| Especificación del panel de administración (15 secciones) | `docs/modulo-configuracion.md` v1.1 |
+| Impresión ESC/POS, cola, plantillas | `docs/modulo-impresion.md` |
+| DDL v2 y contratos Socket.io/tRPC | `docs/esquema-v2.md` |
+| Qué existe hoy en el repo y qué es lastre | `docs/estado-actual-codigo.md` |
+| Tickets atómicos F0..F4 | `docs/plan-implementacion-ia.md` |
+| Checklist vivo | `todo.md` |
+| Reglas para CLIs de IA | `AGENTS.md` |
 
-## Evolución hacia la nube
+## 5. Evolución futura (fuera del núcleo LAN)
 
-La aplicación separa la lógica operativa de la persistencia y de la entrega de eventos. En una segunda etapa, el archivo de datos local puede sustituirse por una base de datos central y añadirse un proceso de sincronización por eventos con identificadores únicos, registro de cambios y resolución explícita de conflictos. La red local seguirá siendo el origen operativo mientras exista conectividad; la nube funcionará como respaldo, consulta remota y consolidación entre sucursales.
-
-No se activará esa sincronización en la primera versión porque requerirá definir proveedor de nube, políticas de respaldo, cuentas administrativas, seguridad de acceso remoto y reglas para resolver cambios simultáneos.
+La nube/sucursales, el adaptador de pagos y el módulo fiscal CFDI son fases posteriores (`F5+`). El núcleo LAN no cambia: el servidor local sigue siendo la única fuente de verdad (`RT-01`) y el outbox (`event_outbox`) queda listo para una sincronización futura sin rediseño.

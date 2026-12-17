@@ -1,129 +1,85 @@
-# Project TODO
+# Project TODO — Checklist vivo
 
-- [x] Auditar los flujos, datos y reglas del HTML POS original para conservar los procesos esenciales.
-- [x] Documentar la arquitectura de servidor local offline, comunicación Socket.io y futura sincronización en nube.
-- [x] Configurar Socket.io en el servidor local y el cliente para actualizaciones en tiempo real dentro de la LAN.
-- [x] Implementar autenticación local mediante PIN de cuatro dígitos y sesiones por estación.
-- [x] Definir permisos para los roles Admin, Cajero, Mesero, Cocinero y Repartidor.
-- [x] Construir el catálogo del POS con búsqueda, categorías, carrito, impuestos y cobro por múltiples métodos de pago.
-- [x] Implementar mapas de mesas por Salón, Terraza, Barra y Bar con comandas abiertas y cierre de mesa.
-- [x] Implementar Kitchen Display System para Cocina y Bar con estados Pendiente, En preparación y Listo, filtros y temporizador.
-- [x] Implementar pedidos para delivery y retiro, cambios de estado y asignación de repartidores.
-- [x] Implementar apertura, movimientos, cortes e historial de caja.
-- [x] Implementar productos, insumos, inventario, alertas de stock y kardex.
-- [x] Implementar asistencia por inicio y cierre de sesión, horas y costo laboral.
-- [x] Implementar historial de ventas, métricas de ingresos, ticket promedio y utilidad aproximada.
-- [x] Diseñar una interfaz clara, adaptable a tableta y móvil, apropiada para operación de restaurante.
-- [x] Crear pruebas unitarias de reglas críticas y verificar tipos, compilación y flujos principales.
-- [x] Preparar guía para instalar y ejecutar el servidor local sin Internet, con ruta de migración futura a nube.
-- [x] Agregar historial visible de turnos cerrados y diferencias de corte en Caja.
-- [x] Diferenciar artículos vendibles e insumos en el formulario de productos para mantener separado el catálogo de venta.
-- [x] Diagnosticar y corregir posibles errores de ejecución, compilación o sincronización Socket.io solicitados mediante /debug.
-- [x] Definir país objetivo, tipo de restaurante, requisitos fiscales y propuesta comercial inicial.
-- [x] Sustituir la persistencia JSON por una base de datos local transaccional con respaldos y restauración comprobada.
-- [x] Implementar instalación local guiada, arranque automático, diagnóstico de red y administración segura de usuarios.
-- [x] Incorporar pagos avanzados, movimientos de mesa, recetas, consumo de insumos e impresión térmica.
-- [ ] Ejecutar un piloto controlado, medir fallos operativos y ajustar el producto antes de comercializarlo.
-- [x] Diseñar la sincronización opcional en nube, las sucursales y el modelo de soporte comercial.
-- [x] Adaptar el plan comercial y técnico para México, incluyendo facturación, impuestos, privacidad, pagos y periféricos aplicables.
-- [ ] Definir y lanzar la oferta inicial mexicana sin CFDI, conservando una ruta técnica para añadirlo como módulo posterior.
-- [x] Diseñar una versión modular para taquerías, cafeterías, restaurantes con mesas y bares mediante configuración por negocio.
-- [x] Empaquetar una aplicación de escritorio que inicie y supervise el servidor local, permitiendo estaciones web conectadas por LAN.
-- [x] Implementar configuración inicial del negocio con perfiles Taquería, Cafetería, Restaurante y Bar.
-- [x] Aplicar el perfil seleccionado a zonas, flujos y navegación visibles en las estaciones.
-- [x] Añadir un panel de servidor local para mostrar estado, dirección LAN, conexión de estaciones y recomendaciones de respaldo.
-- [x] Aplicar perfiles a zonas y mesas del local, además de activar o desactivar bar y cocina según el negocio.
-- [x] Mostrar una dirección LAN configurable y recomendaciones de respaldo utilizables desde el panel de servidor.
-- [x] Aplicar perfiles también a cocina y bar, redirigiendo productos a la estación operativa y verificándolo con pruebas.
-- [x] Mostrar ruta de datos y pasos concretos de respaldo y restauración en el panel de servidor local.
-- [x] Crear un contenedor Electron para Windows que inicie el servidor local y separe los datos de la carpeta de instalación.
-- [ ] Probar el instalador de Windows en una computadora de caja real y validar el acceso desde una segunda estación LAN.
-- [x] Migrar el almacén operativo de JSON a SQLite local con escritura transaccional y recuperación de datos heredados.
-- [x] Implementar creación, listado y restauración controlada de respaldos locales desde Administración.
-- [x] Invalidar sesiones y sockets activos después de una restauración, forzando autenticación real en todas las estaciones.
-- [x] Probar por Socket.io que una sesión previa no puede operar después de restaurar un respaldo.
-- [x] Probar la migración automática de un archivo JSON heredado hacia SQLite local.
-- [x] Implementar transferencia controlada de comandas entre mesas con auditoría.
-- [x] Implementar pagos mixtos o divididos sin perder trazabilidad de la venta.
-- [x] Permitir combinaciones de pago mixto con efectivo, tarjeta y transferencia desde mesa y delivery.
-- [x] Implementar pagos divididos por personas o pagos parciales sin perder trazabilidad por orden.
-- [x] Probar cobros mixtos con transferencia y pagos divididos de extremo a extremo.
-- [x] Añadir diagnóstico de direcciones LAN e inicio automático opcional en la aplicación de escritorio para Windows.
-- [x] Reforzar el hash de PIN, ocultar credenciales de demostración y limitar intentos de acceso local.
-- [x] Implementar un primer arranque que obligue a configurar PIN de administrador y personal antes de operar.
-- [x] Eliminar el uso operativo de PINes de demostración predecibles en instalaciones nuevas.
-- [x] Probar que una instalación nueva no permite iniciar operación hasta completar la configuración segura.
-- [x] Bloquear órdenes, cobros, caja e inventario hasta completar la activación inicial, incluso para el administrador.
-- [x] Exigir el alta de personal mínimo o declarar explícitamente la activación administrada antes de habilitar la operación.
-- [x] Eliminar el PIN alterno predecible fuera de Electron y probar el bloqueo operativo de primer arranque por Socket.io.
-- [x] Probar por Socket.io que una instalación nueva rechaza órdenes, caja y cobros antes de completar la activación segura.
-- [x] Probar por Socket.io que el cobro de mesa y delivery se bloquea antes de completar la activación segura.
-- [x] Preparar guion de piloto, criterios de aceptación y oferta inicial mexicana sin CFDI.
-- [x] Añadir ticket operativo imprimible y marcado como no fiscal para caja y delivery.
-- [x] Añadir acceso directo a ticket operativo desde Caja y Delivery, además de Reportes.
-- [x] Validar que una venta de delivery pueda imprimir su ticket no fiscal desde su propio módulo.
-- [x] Definir recetas por producto y consumo automático de insumos al vender.
-- [x] Evitar que estaciones sin autenticar reciban datos operativos por Socket.io y comprobarlo con pruebas.
+> Sincronizado con `docs/plan-implementacion-ia.md`. Marca `[x]` solo cuando la prueba del ticket pasó. No agregues tareas aquí sin su ticket en el plan.
 
-<!-- Plan de acción 2026: docs/plan-accion-2026.md -->
+## F0 — Higiene y fronteras
 
-## Fase 1 — Correcciones críticas (bloquea el piloto)
+- [ ] **F0-01** Limpiar lastre de plantilla y fijar línea base (Ticket #1) — `pnpm check && pnpm test && pnpm build && pnpm desktop:check`
+- [ ] **F0-02** Validar driver SQLite y empaquetado Windows (D-04) — `node scripts/check-sqlite.mjs` + `pnpm desktop:pack:win`
+- [ ] **F0-03** Esqueleto `server/modules/` y `shared/{types,money,settings,feature-flags}.ts` + test de fronteras
+- [ ] **F0-04** Drizzle SQLite + cliente de base y transacciones (`BEGIN IMMEDIATE`, WAL, `synchronous=FULL`)
+- [ ] **F0-05** Middlewares guard, auditoría con redacción de secretos e idempotencia (`processed_commands`)
+- [ ] **F0-06** Tiempo real: snapshot filtrado por rol y broadcast calculado una vez
+- [ ] **F0-07** Configuración base: `settings`, `business_profile`, `feature_flags` + defaults por perfil
+- [ ] **F0-08** Shell de UI `Settings/` con 15 secciones (solo admin)
+- [ ] **F0-09** Cierre de F0: suite completa verde y `todo.md` actualizado
 
-<!-- Detalle en docs/plan-correcciones-ocr.md (hallazgos OCR commit befdaec) -->
-- [x] A1: Escapar todo el HTML dinámico del ticket imprimible (XSS por nombre de producto/nota).
-- [x] A2: Preservar payload corrupto en cuarentena antes de resembrar (initialize destruye estado).
-- [x] A3: Restaurar stock de productos e insumos al cancelar una comanda, con movimiento de inventario y auditoría.
-- [ ] Probar por Socket.io que una comanda cancelada devuelve exactamente el stock consumido.
-- [x] B1: Sal aleatoria por empleado en el hash scrypt del PIN, migrando formatos viejos en el login.
-- [x] B2: Contar PINes legacy restantes y eliminar el código legacy cuando lleguen a cero.
-- [x] B3: Borrar el archivo de activación con el PIN inicial tras completar la configuración en Electron.
-- [x] B4: Rate limit de PIN por estación (socket) en vez de solo por IP, con capa secundaria por IP.
-- [x] C1: Corregir el fallback de impuesto del cliente (0.1 vs 0.16) y no mostrar totales sin estado.
-- [x] C2: Re-autenticar automáticamente la estación al reconectarse el socket.
-- [x] C3: Acotar las ventas del corte de caja por turno y definir política de ventas fuera de turno.
-- [x] C4: Mostrar diálogo claro de instalación dañada si falta dist en Electron.
-- [x] Decidir y documentar el runtime de SQLite (Node 24 con node:sqlite estable, o better-sqlite3).
-- [x] Eliminar lastre de la plantilla: _core no usado, componentes Manus, dependencias no usadas, dist/, data/*.db y *.bak del árbol.
-- [x] Verificar build, instalador NSIS y pruebas en verde después de la limpieza.
+## F1 — Impresión ESC/POS
 
-## Fase 2 — Núcleo de dominio y eventos
+- [ ] **F1-01** Esquema y repositorio de impresión (`printers`, `printer_routes`, `print_jobs`) y resolución de ruteo
+- [ ] **F1-02** Encoder ESC/POS, codepages (`PC858`/`CP850`/`WPC1252`) y comandos + tests de bytes
+- [ ] **F1-03** Worker serializado por IP, backoff 5/15/60/300 s, `dead_letter` y fallback de un nivel
+- [ ] **F1-04** Plantillas: comanda delta, anulación, expo, venta, delivery/pickup y test print + golden tests
+- [ ] **F1-05** Integración transaccional en Comandas/Ventas/Caja (jobs + pulso de cajón) y eventos
+- [ ] **F1-06** tRPC de impresoras/rutas/cola + UI Settings sección 7 + test print y reimpresión auditada
+- [ ] **F1-07** Aceptación F1: P-06, P-18, P-25 + runbook de impresión
 
-- [ ] Mover todos los tipos compartidos a shared/ y eliminar la duplicación cliente/servidor.
-- [ ] Migrar el blob JSON de SQLite a tablas relacionales reales usando el esquema drizzle existente.
-- [ ] Migración automática sin pérdida desde bases v1 (blob) al nuevo esquema, incluidos respaldos.
-- [ ] Implementar log de eventos append-only con eventId, commandId (idempotencia), deviceId y actor.
-- [ ] Probar que el replay del mismo commandId no duplica efectos financieros.
-- [ ] Reemplazar la difusión de estado completo por eventos incrementales y snapshot bajo demanda al reconectar.
-- [ ] Convertir el manejo de dinero a centavos enteros con formateo solo en presentación.
-- [ ] Modularizar la UI dividiendo Home.tsx en vistas independientes (pos, mesas, kds, delivery, caja, admin).
+## F2 — Datos v2 y modularización
 
-## Fase 3 — Endurecimiento operativo
+- [ ] **F2-01** DDL v2 completo, migraciones, seed y vistas derivadas (`v_product_stock`, `v_table_status`)
+- [ ] **F2-02** Migración automática e idempotente v1→v2 con respaldo previo, verificación de totales y cuarentena
+- [ ] **F2-03** Dinero en centavos (`shared/money.ts` half-up) y congelamiento de precio/costo/IVA por línea
+- [ ] **F2-04** Módulos Catálogo, Inventario y Mesas (flags combinables, `trackStock`, ledger, estado derivado)
+- [ ] **F2-05** Módulos Comandas, Delivery, Ventas y Caja (máquinas de estado, pagos mixtos, corte en centavos)
+- [ ] **F2-06** Módulos Personal, Configuración, Acceso, Auditoría, Respaldos y Reportes
+- [ ] **F2-07** Idempotencia `commandId` en todos los comandos + pruebas de replay (P-04)
+- [ ] **F2-08** Eventos incrementales por rol + `state:snapshot`; eliminar broadcast `pos:state`
+- [ ] **F2-09** Partir `Home.tsx` en vistas y quitar ticket HTML (`window.print()`)
+- [ ] **F2-10** Routers tRPC delgados + guard + auditoría + `system.health`
+- [ ] **F2-11** Aceptación F2: P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24
 
-- [ ] Hacer idempotentes los acknowledgements del KDS con marca de agua de secuencia por pantalla.
-- [ ] Probar que un KDS que se reconecta no duplica ni pierde tickets.
-- [ ] Implementar impresión en papel como fallback cuando una pantalla de cocina cae.
-- [ ] Separar el estado de pago en máquina de estados propia (pending, authorized, captured, queued, unknown).
-- [ ] Documentar y probar la recuperación ante corte de energía durante escritura (WAL y respaldo automático al cierre).
-- [ ] Añadir expiración y rotación de sesiones por jornada, y HTTPS local opcional con certificado autogenerado.
-- [ ] Ejecutar la batería de aceptación estilo Toast/Square: corte de WAN, muerte del gateway, replay duplicado y deriva de reloj.
+## F3 — Endurecimiento
 
-## Fase 5 — Pagos como adaptador (post-piloto)
+- [ ] **F3-01** Sesiones persistidas + idle timeout por rol sin cerrar fichaje (P-20, P-28)
+- [ ] **F3-02** KDS idempotente con `seq` watermark y `kds:ack` (P-07)
+- [ ] **F3-03** Fallback a papel cuando KDS cae (RN-KDS-08)
+- [ ] **F3-04** Respaldos automáticos 15 min + cierre de turno + externo + health (P-27, P-19)
+- [ ] **F3-05** Onboarding completo con bypass auditado "Solo KDS / Sin impresora" (P-15, P-23, P-29)
+- [ ] **F3-06** Auditoría retención ≥365 días, CSV sin secretos y señales de fraude (P-26, P-30)
+- [ ] **F3-07** Endurecimiento Electron, HTTPS local opcional y recuperación de energía (P-03, P-05, P-09)
+- [ ] **F3-08** UI perfil/feature flags + override `bar` con cocina y barra activas (P-16, P-17)
+- [ ] **F3-09** Aceptación F3: P-03, P-05, P-07, P-09, P-15..P-20, P-23, P-26..P-30
 
-- [ ] Definir interfaz PaymentAdapter neutra con registro de capacidades por proveedor.
-- [ ] Integrar una terminal certificada en línea (BBVA TPV o Stripe Terminal) como primer adaptador.
-- [ ] Evaluar softPOS / Tap to Phone como canal opcional para meseros (solo contactless).
-- [ ] Implementar cola offline de pagos solo con controles de exposición: monto máximo, edad de cola y tope por dispositivo.
-- [ ] Garantizar que ningún dato de tarjeta entre al log de eventos, la base o los respaldos.
+## F4 — Piloto La Recaída Bar
 
-## Fase 6 — Fiscal México como módulo (post-piloto)
+- [ ] **F4-01** CRUD simple de mesas y zonas (sin drag & drop) (P-24)
+- [ ] **F4-02** Catálogo completo en UI (categorías, flags, `trackStock`, override, recetas, precio 0) (P-22, P-23)
+- [ ] **F4-03** Delivery: zonas, fees, hora prometida, repartidores y ticket delivery/pickup
+- [ ] **F4-04** Reportes CSV y separación operativo/auditoría + umbrales
+- [ ] **F4-05** Settings 15 secciones integradas + red/servidor + respaldos UI
+- [ ] **F4-06** Checklist de go-live y piloto La Recaída Bar (P-16, P-17, P-29; una semana de operación)
 
-- [ ] Crear trabajo de fiscalización separado del cierre de cuenta con ciclo pendiente, rechazado, certificado y cancelado.
-- [ ] Imprimir ticket provisional que declare factura pendiente cuando el PAC no responda.
-- [ ] Versionar y validar datos CFDI (versión, RFC, código postal fiscal del receptor) antes del envío.
-- [ ] Separar los flujos de ticket de consumidor y factura solicitada por el cliente.
+## F5+ — Post-piloto (no bloquea el piloto)
 
-## Fase 7 — Nube e IA (último)
+- [ ] Editor visual drag & drop de mesas
+- [ ] Fusión de cuentas (D-01)
+- [ ] Combos multi-estación (D-08)
+- [ ] Exportación PDF de reportes
+- [ ] Archivo automático de auditoría a `archive/`
+- [ ] Alertas antifraude en background
+- [ ] Adaptador de terminal de pagos (`PaymentAdapter`)
+- [ ] Módulo fiscal CFDI (agente externo)
+- [ ] Outbox a nube / sucursales
 
-- [ ] Implementar outbox hacia nube para respaldo remoto, consulta a distancia y consolidación de sucursales.
-- [ ] Construir capa semántica sobre el log de eventos para analítica y asistente de preguntas (ventas, labor, menú).
-- [ ] Garantizar que la IA recomienda pero nunca muta dinero, impuestos ni inventario sin aprobación humana.
+---
+
+## Histórico previo (completado antes de esta sesión)
+
+- [x] POS local con PIN, roles, catálogo, carrito, impuestos, pagos mixtos/divididos, mesas, delivery/retiro, KDS, caja, inventario, recetas, asistencia, reportes y respaldos.
+- [x] Persistencia SQLite con blob `pos_state`, migración desde `pos.json`, cuarentena de estado corrupto y respaldo/restore con invalidación de sesiones.
+- [x] Activación inicial bloqueante, PIN scrypt con sal aleatoria, rate limit de PIN por socket/IP y purga del PIN inicial en Electron.
+- [x] Ticket operativo HTML no fiscal con escape de HTML (se reemplaza por ESC/POS en F1).
+- [x] Contenedor Electron para Windows con datos fuera de la carpeta de instalación y autostart.
+- [x] Pruebas Vitest de `store` (19) y `socketServer` (7).
+
+> Nota: algunas marcas `[x]` del `todo.md` anterior (limpieza de plantilla, migración a tablas relacionales, decisión de runtime SQLite, impresión térmica) no correspondían al código real y se movieron a los tickets F0–F2. Ver `docs/estado-actual-codigo.md` §10.
