@@ -1,5 +1,7 @@
 # Plan de correcciones — Revisión OCR (pre-piloto)
 
+> **HISTÓRICO / NO NORMATIVO.** Varias correcciones A1–C5 ya se aplicaron; otras referencias apuntan a archivos que ya no existen. No usar este documento para implementar: ver `docs/reglas.md` v1.2 y `docs/estado-actual-codigo.md`.
+
 > Objetivo: cerrar los 3 hallazgos críticos y los 4 altos de la revisión de código
 > (`open-code-review`, commit `befdaec`) para poder probar la aplicación con seguridad.
 > Orden por riesgo y dependencia. Cada corrección incluye: qué cambiar, dónde, y cómo se verifica.

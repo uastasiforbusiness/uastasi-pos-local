@@ -1,5 +1,7 @@
 # Piloto de UastasiProject POS Local en México
 
+> **HISTÓRICO / NO NORMATIVO.** Documento conservado como contexto. No usar para implementar: las reglas vigentes están en `docs/reglas.md` v1.2 y `docs/estado-actual-codigo.md`.
+
 ## Objetivo y alcance
 
 El piloto valida que UastasiProject POS Local pueda sostener una jornada de operación dentro de la red local de un restaurante pequeño en México. La primera versión comercial opera sin Internet y **no emite CFDI**; genera únicamente tickets operativos no fiscales. El restaurante piloto conserva su mecanismo actual de facturación mientras se valida la operación de caja, mesas, cocina, bar y delivery.
@@ -18,7 +20,7 @@ Se recomienda iniciar con un negocio que tenga una computadora Windows en caja, 
 | Caja | Computadora Windows conectada al router. | Apertura de la aplicación de escritorio y arranque automático. |
 | Red local | Wi-Fi o cableado privado que conecte todos los equipos. | Acceso de dos estaciones a la dirección LAN mostrada por caja. |
 | Cocina / bar | Tableta, PC o pantalla con navegador. | Llegada de comandas y cambios de estado en tiempo real. |
-| Impresión | Impresora térmica de 80 mm instalada por el sistema operativo. | Ticket operativo no fiscal desde caja y delivery. |
+| Impresión | Impresora térmica de 80 mm por TCP:9100 (ESC/POS) para la arquitectura objetivo; transitoriamente, la impresora del sistema operativo sirve el ticket HTML actual. | Ticket operativo no fiscal desde caja y delivery. |
 | Respaldo | USB o disco externo protegido. | Creación y restauración controlada al terminar el turno de prueba. |
 
 ## Guion de validación

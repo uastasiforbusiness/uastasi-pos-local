@@ -28,6 +28,7 @@ La primera instalación de paquetes necesita conexión a Internet. Después de i
 > No uses `localhost` en las tabletas o equipos de las estaciones: `localhost` siempre se refiere al propio dispositivo. Cada estación debe usar la IP local de la computadora que ejecuta el servidor.
 
 En Windows o Linux, autoriza el puerto elegido en el cortafuegos **solo para la red privada del restaurante**. La computadora servidor debe mantenerse encendida mientras se trabaja. Si se pierde el Wi-Fi local, las estaciones no podrán enviarse cambios entre sí hasta recuperar la conexión; los cambios confirmados ya están guardados en el servidor.
+Requiere Node.js 24 LTS (recomendado) y `pnpm` (`corepack enable`). Node 22 solo es compatible si se arranca con `--experimental-sqlite` (`node:sqlite` sigue experimental allí).
 
 ## Aplicación de escritorio para caja (Windows)
 

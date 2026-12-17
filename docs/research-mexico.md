@@ -1,5 +1,7 @@
 # Hallazgos iniciales para México
 
+> **HISTÓRICO / NO NORMATIVO.** Investigación de contexto; no define arquitectura ni reglas de implementación.
+
 ## Facturación electrónica
 
 El micrositio de facturación del Servicio de Administración Tributaria (SAT) ofrece material de apoyo, herramientas y guías de llenado para CFDI 4.0. Entre los recursos disponibles figura de manera expresa la **factura global**, relevante para ventas al público en general. El POS deberá modelar la venta y conservar la información necesaria para integrar comprobantes mediante el mecanismo de timbrado que se seleccione para el lanzamiento. [1]

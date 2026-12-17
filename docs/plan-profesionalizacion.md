@@ -1,5 +1,7 @@
 # Plan de profesionalización de UastasiProject POS Local
 
+> **HISTÓRICO / NO NORMATIVO.** Documento conservado como contexto. No usar para implementar: las reglas vigentes están en `docs/reglas.md` v1.2 y `docs/estado-actual-codigo.md`.
+
 ## Objetivo
 
 Transformar el MVP actual en un **producto local confiable, instalable y vendible** a pequeños restaurantes en México. La operación dentro de la red local seguirá siendo la prioridad; la nube se incorporará después como respaldo, consulta remota y consolidación, no como dependencia de la jornada de trabajo.
@@ -48,7 +50,7 @@ El país de lanzamiento ya está definido: **México**. Antes de profundizar la 
 
 ## Fase 2. Confiabilidad de datos y recuperación local
 
-El archivo JSON actual es apropiado para un prototipo, pero una instalación comercial necesita una base de datos local transaccional. La aplicación debe poder reiniciarse, recuperarse después de un corte eléctrico y restaurar información sin perder ventas confirmadas.
+La persistencia actual (SQLite con un blob JSON `pos_state`) es apropiada para un prototipo, pero una instalación comercial necesita un modelo relacional transaccional. La aplicación debe poder reiniciarse, recuperarse después de un corte eléctrico y restaurar información sin perder ventas confirmadas.
 
 | Trabajo | Entregable | Criterio para cerrar la fase |
 |---|---|---|
@@ -63,7 +65,7 @@ Esta fase completa las tareas que más se repiten durante un turno real. Se prio
 
 | Función | Resultado esperado |
 |---|---|
-| Cuentas y mesas | Dividir, unir, transferir y cerrar cuentas; pagos parciales, mixtos, propinas, descuentos y anulaciones con autorización. |
+| Cuentas y mesas | Dividir, transferir y cerrar cuentas; pagos parciales, mixtos, propinas, descuentos y anulaciones con autorización. La fusión de mesas queda desactivada en v1/piloto (decisión `D-01`). |
 | Producción | Modificadores, notas por producto, tiempos objetivo, alertas de KDS, reimpresión y rutas por estación. |
 | Inventario | Recetas, descuentos automáticos de insumos, conteos físicos, mermas y costo real por preparación. |
 | Hardware | Impresión térmica de ticket, comanda y corte; apertura de cajón y configuración de impresoras por estación. |

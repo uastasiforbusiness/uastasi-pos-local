@@ -1,5 +1,7 @@
 # Plan de acción — Uastasi POS Local (2026)
 
+> **HISTÓRICO / NO NORMATIVO.** Documento conservado como contexto. No usar para implementar: las reglas vigentes están en `docs/reglas.md` v1.2 y `docs/estado-actual-codigo.md`.
+
 > Plan estructurado antes de escribir código. Deriva de dos insumos: la revisión técnica del código actual
 > y la investigación de mercado 2025–2026 (`research-pos-industry-2025-2026.md`).
 > Principio rector: **la operación local es el plano primario; todo lo demás (pagos, fiscal, nube, IA) se
@@ -13,10 +15,10 @@
 respaldos, activación inicial forzada, pagos mixtos/divididos), pruebas de reglas críticas, docs comerciales.
 
 **Deuda identificada:**
-- D1 — Bug real: cancelar una comanda no devuelve stock.
+- D1 — **[RESUELTO]** Bug real: cancelar una comanda no devuelve stock (corregido en `bb683d7`; prueba en `store.test.ts`).
 - D2 — Persistencia: todo el estado en un solo renglón JSON de SQLite; drizzle existe pero no se usa.
 - D3 — Cada mutación re-difunde el estado completo a todas las estaciones por Socket.io.
-- D4 — PIN: sal estática compartida entre todos los usuarios e instalaciones (10,000 combinaciones).
+- D4 — **[RESUELTO]** PIN: sal estática compartida (corregido en `f06f58c`: scrypt con sal aleatoria por empleado).
 - D5 — `node:sqlite` es experimental en Node 22 (README recomienda Node 22 LTS).
 - D6 — Lastre de plantilla: `_core` (LLM/OAuth/mapas), dependencias no usadas (AWS SDK, mysql2…), `dist/`,
   `data/*.db` y `vite.config.ts.bak` en el proyecto.

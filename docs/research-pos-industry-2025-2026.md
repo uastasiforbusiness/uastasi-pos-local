@@ -1,5 +1,7 @@
 # Investigación: El mundo POS internacional 2025–2026
 
+> **HISTÓRICO / NO NORMATIVO.** Investigación de contexto; no define arquitectura ni reglas de implementación.
+
 > Documento de referencia generado por investigación profunda en fuentes online (agosto 2026).
 > Contiene únicamente información de mercado, tecnología, jugadores, pagos, seguridad y fiscalidad.
 > Fuentes citadas al final. Cifras de empresas son reportes de los propios emisores, no estimaciones independientes.
