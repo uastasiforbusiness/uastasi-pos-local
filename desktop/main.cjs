@@ -7,7 +7,7 @@ let runtime = null;
 let mainWindow = null;
 
 function dataFilePath() {
-  return path.join(app.getPath("userData"), "data", "uastasi-pos.local.json");
+  return path.join(app.getPath("userData"), "data", "uastasi-pos.local.db");
 }
 
 function activationFilePath() {

@@ -4,10 +4,8 @@ import { createServer } from "http";
 import net from "net";
 import { Server as SocketIOServer } from "socket.io";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
-import { registerOAuthRoutes } from "./oauth";
-import { registerStorageProxy } from "./storageProxy";
 import { appRouter } from "../routers";
-import { createContext } from "./context";
+import { createContext } from "./trpc";
 import { serveStatic } from "./static";
 import { LocalPosStore } from "../pos/store";
 import { registerPosSocket } from "../pos/socketServer";
@@ -41,8 +39,6 @@ export async function startServer() {
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
-  registerStorageProxy(app);
-  registerOAuthRoutes(app);
   // tRPC API
   app.use(
     "/api/trpc",

@@ -4,7 +4,7 @@
 
 ## F0 — Higiene y fronteras
 
-- [ ] **F0-01** Limpiar lastre de plantilla y fijar línea base (Ticket #1) — `pnpm check && pnpm test && pnpm build && pnpm desktop:check`
+- [x] **F0-01** Limpiar lastre de plantilla y fijar línea base (Ticket #1) — `pnpm check && pnpm test && pnpm build && pnpm desktop:check` ✅ 17 dic 2026: `tsc` verde, 26 pruebas, build y `desktop:check` verdes
 - [ ] **F0-02** Validar driver SQLite y empaquetado Windows (D-04) — `node scripts/check-sqlite.mjs` + `pnpm desktop:pack:win`
 - [ ] **F0-03** Esqueleto `server/modules/` y `shared/{types,money,settings,feature-flags}.ts` + test de fronteras
 - [ ] **F0-04** Drizzle SQLite + cliente de base y transacciones (`BEGIN IMMEDIATE`, WAL, `synchronous=FULL`)
