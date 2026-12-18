@@ -509,7 +509,7 @@ describe("Aceptación F1 — P-25 reimpresión manual", () => {
     const afterRetry = store.publicState();
     expect(afterRetry.sales).toHaveLength(1);
     expect(afterRetry.orders).toHaveLength(1);
-    expect(afterRetry.sales[0]?.total).toBe(beforeRetry.sales[0]?.total);
+    expect(afterRetry.sales[0]?.totalCents).toBe(beforeRetry.sales[0]?.totalCents);
 
     // El replay del comando devuelve el mismo job y no duplica la reimpresión ni la auditoría.
     const replay = await caller.printJobs.retry({
@@ -523,9 +523,9 @@ describe("Aceptación F1 — P-25 reimpresión manual", () => {
     const auditCount = store
       .getDatabaseClient()
       .connection.prepare(
-        "SELECT COUNT(*) AS total FROM audit_log WHERE module = 'impresion' AND action = 'reprint'",
+        "SELECT COUNT(*) AS count FROM audit_log WHERE module = 'impresion' AND action = 'reprint'",
       )
-      .get() as { total: number };
-    expect(auditCount.total).toBe(1);
+      .get() as { count: number };
+    expect(auditCount.count).toBe(1);
   });
 });

@@ -6,16 +6,15 @@ import type {
   LocalSession,
   Order as LegacyOrder,
   OrderStatus,
-  PaymentAllocation,
+  PaymentInput,
   PaymentMethod,
-  Product as LegacyProduct,
   Role,
   Sale as LegacySale,
+  SaveProductInput,
   Shift as LegacyShift,
   Station,
 } from "./store";
 import { LocalPosStore } from "./store";
-import { toCents } from "../../shared/money";
 import { createAuditService } from "../modules/auditoria/service";
 import { TiempoRealEvents } from "../modules/tiempo-real/events";
 import {
@@ -303,13 +302,13 @@ function emitLegacySaleCompleted(
   publishDomainEvent(context, clientPayload, "sale:completed", {
     saleId: sale.id,
     folio: sale.code,
-    totalCents: toCents(sale.total),
-    subtotalCents: toCents(sale.subtotal),
-    taxCents: toCents(sale.tax),
+    totalCents: sale.totalCents,
+    subtotalCents: sale.subtotalCents,
+    taxCents: sale.taxCents,
     paymentMethod: sale.paymentMethod,
     payments: sale.payments.map(payment => ({
       method: payment.method,
-      amountCents: toCents(payment.amount),
+      amountCents: payment.amountCents,
       ...(payment.label ? { label: payment.label } : {}),
     })),
     orderIds: sale.orderIds,
@@ -619,7 +618,7 @@ export function registerPosSocket(
     bindAction<{
       tableId: string;
       paymentMethod: PaymentMethod;
-      payments?: PaymentAllocation[];
+      payments?: PaymentInput[];
       commandId?: string;
     }>(socket, "table:checkout", (payload, current) => {
       const sale = store.checkoutTable(
@@ -655,7 +654,7 @@ export function registerPosSocket(
     bindAction<{
       deliveryId: string;
       paymentMethod: PaymentMethod;
-      payments?: PaymentAllocation[];
+      payments?: PaymentInput[];
       commandId?: string;
     }>(socket, "delivery:checkout", (payload, current) => {
       const sale = store.checkoutDelivery(
@@ -683,18 +682,18 @@ export function registerPosSocket(
     bindAction<{ countedCash: number }>(socket, "cash:close", (payload, current) => {
       const data = store.closeShift(current.employee.id, payload.countedCash) as {
         shift: LegacyShift;
-        expected: number;
+        expectedCents: number;
       };
       publishDomainEvent(context(current), payload, "shift:closed", {
         shiftId: data.shift.id,
-        expectedCents: toCents(data.expected),
-        countedCents: toCents(data.shift.countedCash ?? 0),
-        differenceCents: toCents(data.shift.difference ?? 0),
+        expectedCents: data.expectedCents,
+        countedCents: data.shift.countedCashCents ?? 0,
+        differenceCents: data.shift.differenceCents ?? 0,
       });
       return data;
     }, store, io);
 
-    bindAction<Partial<LegacyProduct> & { id?: string }>(socket, "product:save", (payload, current) =>
+    bindAction<SaveProductInput>(socket, "product:save", (payload, current) =>
       store.saveProduct(current.employee.id, payload), store, io);
 
     bindAction<{ productId: string; recipe: Array<{ ingredientId: string; qty: number }> }>(

@@ -95,10 +95,10 @@ describe("tRPC auth por token de sesión (F2-14)", () => {
     const audit = store
       .getDatabaseClient()
       .connection.prepare(
-        "SELECT COUNT(*) AS total FROM audit_log WHERE module = 'permission_denied' AND detail LIKE 'AUTH_FAILED:%'",
+        "SELECT COUNT(*) AS count FROM audit_log WHERE module = 'permission_denied' AND detail LIKE 'AUTH_FAILED:%'",
       )
-      .get() as { total: number };
-    expect(Number(audit.total)).toBeGreaterThanOrEqual(1);
+      .get() as { count: number };
+    expect(Number(audit.count)).toBeGreaterThanOrEqual(1);
   });
 
   it("acepta un token admin válido en rutas admin", async () => {

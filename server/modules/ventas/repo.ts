@@ -94,13 +94,13 @@ export class VentasRepo {
   cashBetween(fromIso: string, toIso: string): number {
     const row = this.db
       .prepare(
-        `SELECT COALESCE(SUM(sp.amount_cents), 0) AS total
+        `SELECT COALESCE(SUM(sp.amount_cents), 0) AS total_cents
          FROM sale_payments sp
          JOIN sales s ON s.id = sp.sale_id
          WHERE sp.method = 'cash' AND s.created_at >= ? AND s.created_at <= ?`,
       )
-      .get(fromIso, toIso) as { total: number };
-    return row.total;
+      .get(fromIso, toIso) as { total_cents: number };
+    return row.total_cents;
   }
 
   listPaymentMethods(): PaymentMethodRow[] {

@@ -179,7 +179,7 @@ export type AuditReportFilter = {
 
 export type AuditReport = {
   generatedAt: string;
-  total: number;
+  total: number; // legacy serialization only: conteo de entradas de auditoría, no importe monetario
   entries: AuditEntry[];
   summary: {
     byAction: Record<string, number>;

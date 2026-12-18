@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { fromCents, roundHalfUp, sumCents, taxCents, toCents } from "../../shared/money";
+import { assertIntegerCents, formatMoney, percentOfCents, roundHalfUp, sumCents, toCents } from "../../shared/money";
 import {
   openSharedDatabase,
   releaseSharedDatabase,
@@ -30,10 +30,12 @@ export type Role = "admin" | "cashier" | "waiter" | "kitchen" | "courier";
 export type Station = "kitchen" | "bar";
 export type OrderStatus = "pending" | "preparing" | "ready" | "delivered" | "cancelled";
 export type PaymentMethod = "cash" | "card" | "transfer" | "mixed";
-export type PaymentAllocation = { method: Exclude<PaymentMethod, "mixed">; amount: number; label?: string };
+/** Captura de pago en la frontera: acepta centavos o pesos legacy; el dominio guarda centavos. */
+export type PaymentInput = { method: Exclude<PaymentMethod, "mixed">; amount?: number; amountCents?: number; label?: string };
+export type PaymentAllocation = { method: Exclude<PaymentMethod, "mixed">; amountCents: number; label?: string };
 export type BusinessProfile = "taqueria" | "cafe" | "restaurant" | "bar";
 export type BusinessFeatures = { tables: boolean; delivery: boolean; pickup: boolean; kitchenStation: boolean; barStation: boolean };
-export type BusinessSettings = { businessName: string; taxRate: number; currency: string; deliveryFee: number; profile: BusinessProfile; features: BusinessFeatures; setupCompleted: boolean; ticketDisclaimer: string; lanAddress: string };
+export type BusinessSettings = { businessName: string; taxRate: number; currency: string; deliveryFeeCents: number; profile: BusinessProfile; features: BusinessFeatures; setupCompleted: boolean; ticketDisclaimer: string; lanAddress: string };
 
 export type Employee = {
   id: string;
@@ -41,7 +43,7 @@ export type Employee = {
   role: Role;
   pinHash: string;
   active: boolean;
-  hourlyRate: number;
+  hourlyRateCents: number;
 };
 
 export type Product = {
@@ -50,14 +52,23 @@ export type Product = {
   name: string;
   type: "sellable" | "ingredient";
   category: string;
-  price: number;
-  cost: number;
+  priceCents: number;
+  costCents: number;
   stock: number;
   minStock: number;
   station: Station;
   active: boolean;
   emoji: string;
   recipe: Array<{ ingredientId: string; qty: number }>;
+};
+
+/** Captura de producto en la frontera: acepta centavos o pesos legacy. */
+export type SaveProductInput = Partial<Omit<Product, "priceCents" | "costCents">> & {
+  id?: string;
+  price?: number;
+  cost?: number;
+  priceCents?: number;
+  costCents?: number;
 };
 
 export type RestaurantTable = {
@@ -72,8 +83,10 @@ export type OrderItem = {
   productId: string;
   name: string;
   qty: number;
-  price: number;
-  cost: number;
+  priceCents: number;
+  costCents: number;
+  /** Tasa de IVA congelada al crear la comanda (RN-DAT-02). */
+  taxRatePct: number;
   note?: string;
 };
 
@@ -107,7 +120,7 @@ export type Delivery = {
   status: "received" | "preparing" | "ready" | "on_route" | "delivered" | "cancelled";
   courierId: string | null;
   createdAt: string;
-  fee: number;
+  feeCents: number;
   paymentStatus: "unpaid" | "paid";
   paymentMethod: PaymentMethod | null;
 };
@@ -116,10 +129,10 @@ export type Sale = {
   id: string;
   code: string;
   orderIds: string[];
-  total: number;
-  subtotal: number;
-  tax: number;
-  cost: number;
+  totalCents: number;
+  subtotalCents: number;
+  taxCents: number;
+  costCents: number;
   paymentMethod: PaymentMethod;
   payments: PaymentAllocation[];
   createdAt: string;
@@ -131,18 +144,18 @@ export type Shift = {
   code: string;
   openedBy: string;
   openedAt: string;
-  openingFloat: number;
+  openingFloatCents: number;
   status: "open" | "closed";
   closedAt: string | null;
-  countedCash: number | null;
-  difference: number | null;
+  countedCashCents: number | null;
+  differenceCents: number | null;
 };
 
 export type CashMovement = {
   id: string;
   shiftId: string;
   type: "in" | "out";
-  amount: number;
+  amountCents: number;
   reason: string;
   createdAt: string;
   employeeId: string;
@@ -177,6 +190,8 @@ export type AuditEntry = {
 };
 
 type Data = {
+  /** Marca el blob propio del store con importes en centavos enteros (F2-16). */
+  moneyVersion: 2;
   settings: BusinessSettings;
   employees: Employee[];
   products: Product[];
@@ -210,12 +225,6 @@ export type CreateOrderInput = {
   commandId?: string;
 };
 
-/**
- * Frontera del blob legado v1: los cálculos se hacen en centavos enteros con
- * `shared/money.ts` y solo se serializan como pesos decimales para no romper
- * el contrato del blob/UI mientras dure la migración a módulos (ver F2-16).
- */
-const asLegacyPesos = (value: number) => fromCents(toCents(value));
 /** Hora local `hh:mm` para las plantillas de comandas y tickets. */
 const hhmm = (iso: string) => {
   const date = new Date(iso);
@@ -235,7 +244,7 @@ function aggregateTicketLines(orders: Order[]): TicketLine[] {
   for (const order of orders) {
     for (const item of order.items) {
       const existing = lines.get(item.productId);
-      const lineTotalCents = toCents(item.price) * item.qty;
+      const lineTotalCents = item.priceCents * item.qty;
       if (existing) {
         existing.qty += item.qty;
         existing.totalCents += lineTotalCents;
@@ -269,7 +278,7 @@ const profileDefaults: Record<BusinessProfile, { label: string; features: Busine
   restaurant: { label: "Restaurante con mesas", features: { tables: true, delivery: true, pickup: true, kitchenStation: true, barStation: true } },
   bar: { label: "Bar", features: { tables: true, delivery: false, pickup: false, kitchenStation: false, barStation: true } },
 };
-const defaultBusinessSettings: BusinessSettings = { businessName: "UastasiProject POS", taxRate: 0.16, currency: "$", deliveryFee: 0, profile: "restaurant", features: profileDefaults.restaurant.features, setupCompleted: false, ticketDisclaimer: "Comprobante operativo no fiscal", lanAddress: "" };
+const defaultBusinessSettings: BusinessSettings = { businessName: "UastasiProject POS", taxRate: 0.16, currency: "$", deliveryFeeCents: 0, profile: "restaurant", features: profileDefaults.restaurant.features, setupCompleted: false, ticketDisclaimer: "Comprobante operativo no fiscal", lanAddress: "" };
 
 const profileTableLayout: Record<BusinessProfile, Array<[string, RestaurantTable["zone"], number]>> = {
   taqueria: [],
@@ -305,11 +314,291 @@ function verifyPin(pin: string, pinHash: string) {
   return { valid: legacyHashPin(pin) === pinHash, legacy: true };
 }
 
+type LooseRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): LooseRecord {
+  return typeof value === "object" && value !== null ? (value as LooseRecord) : {};
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function numberFrom(value: unknown, fallback = 0): number {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function centsFrom(value: unknown, sourceCents: unknown): number {
+  return typeof sourceCents === "number" && Number.isSafeInteger(sourceCents)
+    ? sourceCents
+    : toCents(numberFrom(value));
+}
+
+/**
+ * Normaliza el blob persistido: acepta el formato v1 decimal histórico y el
+ * formato propio con `moneyVersion: 2` (todos los importes en centavos).
+ * Ambas rutas terminan con un `Data` en centavos; nunca se persiste un float.
+ */
+function normalizeStoreData(parsed: unknown): Data {
+  const raw = asRecord(parsed);
+  const cents = raw.moneyVersion === 2;
+  const settingsRaw = asRecord(raw.settings);
+  const profile =
+    typeof settingsRaw.profile === "string" && settingsRaw.profile in profileDefaults
+      ? (settingsRaw.profile as BusinessProfile)
+      : "restaurant";
+  const featuresRaw = asRecord(settingsRaw.features);
+  const defaultFeatures = profileDefaults[profile].features;
+  const features: BusinessFeatures = {
+    tables: typeof featuresRaw.tables === "boolean" ? featuresRaw.tables : defaultFeatures.tables,
+    delivery: typeof featuresRaw.delivery === "boolean" ? featuresRaw.delivery : defaultFeatures.delivery,
+    pickup: typeof featuresRaw.pickup === "boolean" ? featuresRaw.pickup : defaultFeatures.pickup,
+    kitchenStation:
+      typeof featuresRaw.kitchenStation === "boolean" ? featuresRaw.kitchenStation : defaultFeatures.kitchenStation,
+    barStation:
+      typeof featuresRaw.barStation === "boolean" ? featuresRaw.barStation : defaultFeatures.barStation,
+  };
+  const deliveryFeeCents = cents
+    ? numberFrom(settingsRaw.deliveryFeeCents)
+    : centsFrom(settingsRaw.deliveryFee, null);
+  const settings: BusinessSettings = {
+    ...defaultBusinessSettings,
+    businessName:
+      typeof settingsRaw.businessName === "string"
+        ? settingsRaw.businessName
+        : defaultBusinessSettings.businessName,
+    taxRate: typeof settingsRaw.taxRate === "number" ? settingsRaw.taxRate : defaultBusinessSettings.taxRate,
+    currency: typeof settingsRaw.currency === "string" ? settingsRaw.currency : defaultBusinessSettings.currency,
+    deliveryFeeCents,
+    profile,
+    features,
+    setupCompleted:
+      typeof settingsRaw.setupCompleted === "boolean"
+        ? settingsRaw.setupCompleted
+        : defaultBusinessSettings.setupCompleted,
+    ticketDisclaimer:
+      typeof settingsRaw.ticketDisclaimer === "string"
+        ? settingsRaw.ticketDisclaimer
+        : defaultBusinessSettings.ticketDisclaimer,
+    lanAddress: typeof settingsRaw.lanAddress === "string" ? settingsRaw.lanAddress : "",
+  };
+
+  const employees: Employee[] = asArray(raw.employees).map(value => {
+    const source = asRecord(value);
+    return {
+      id: String(source.id ?? ""),
+      name: String(source.name ?? ""),
+      role: source.role as Role,
+      pinHash: String(source.pinHash ?? ""),
+      active: source.active !== false,
+      hourlyRateCents: cents
+        ? numberFrom(source.hourlyRateCents)
+        : centsFrom(source.hourlyRate, null),
+    };
+  });
+
+  const products: Product[] = asArray(raw.products).map(value => {
+    const source = asRecord(value);
+    return {
+      id: String(source.id ?? ""),
+      sku: String(source.sku ?? ""),
+      name: String(source.name ?? ""),
+      type: source.type === "ingredient" ? "ingredient" : "sellable",
+      category: String(source.category ?? ""),
+      priceCents: cents ? numberFrom(source.priceCents) : centsFrom(source.price, null),
+      costCents: cents ? numberFrom(source.costCents) : centsFrom(source.cost, null),
+      stock: numberFrom(source.stock),
+      minStock: numberFrom(source.minStock),
+      station: source.station === "bar" ? "bar" : "kitchen",
+      active: source.active !== false,
+      emoji: typeof source.emoji === "string" && source.emoji ? source.emoji : "🍽️",
+      recipe: asArray(source.recipe).map(line => {
+        const recipeLine = asRecord(line);
+        return { ingredientId: String(recipeLine.ingredientId ?? ""), qty: numberFrom(recipeLine.qty) };
+      }),
+    };
+  });
+
+  const taxRatePct = roundHalfUp(settings.taxRate * 100);
+  const orders: Order[] = asArray(raw.orders).map(value => {
+    const source = asRecord(value);
+    const items: OrderItem[] = asArray(source.items).map(line => {
+      const item = asRecord(line);
+      return {
+        productId: String(item.productId ?? ""),
+        name: String(item.name ?? ""),
+        qty: numberFrom(item.qty),
+        priceCents: cents ? numberFrom(item.priceCents) : centsFrom(item.price, null),
+        costCents: cents ? numberFrom(item.costCents) : centsFrom(item.cost, null),
+        taxRatePct: typeof item.taxRatePct === "number" ? item.taxRatePct : taxRatePct,
+        ...(typeof item.note === "string" ? { note: item.note } : {}),
+      };
+    });
+    return {
+      id: String(source.id ?? ""),
+      code: String(source.code ?? ""),
+      groupId:
+        typeof source.groupId === "string" && source.groupId.trim()
+          ? source.groupId
+          : String(source.id ?? ""),
+      origin: (source.origin ?? "direct") as Order["origin"],
+      station: source.station === "bar" ? "bar" : "kitchen",
+      status: (source.status ?? "pending") as OrderStatus,
+      tableId: typeof source.tableId === "string" ? source.tableId : null,
+      tableName: typeof source.tableName === "string" ? source.tableName : null,
+      deliveryId: typeof source.deliveryId === "string" ? source.deliveryId : null,
+      customerName: typeof source.customerName === "string" ? source.customerName : "Mostrador",
+      note: typeof source.note === "string" ? source.note : "",
+      items,
+      createdAt: String(source.createdAt ?? now()),
+      createdBy: typeof source.createdBy === "string" ? source.createdBy : "Sistema",
+      paymentStatus: source.paymentStatus === "paid" ? "paid" : "unpaid",
+      paymentMethod:
+        source.paymentMethod === "cash" ||
+        source.paymentMethod === "card" ||
+        source.paymentMethod === "transfer" ||
+        source.paymentMethod === "mixed"
+          ? source.paymentMethod
+          : null,
+      paidAt: typeof source.paidAt === "string" ? source.paidAt : null,
+    };
+  });
+
+  const deliveries: Delivery[] = asArray(raw.deliveries).map(value => {
+    const source = asRecord(value);
+    return {
+      id: String(source.id ?? ""),
+      code: String(source.code ?? ""),
+      type: source.type === "pickup" ? "pickup" : "delivery",
+      customerName: String(source.customerName ?? ""),
+      phone: typeof source.phone === "string" ? source.phone : "Sin teléfono",
+      address: typeof source.address === "string" ? source.address : "Retiro en local",
+      status: (source.status ?? "received") as Delivery["status"],
+      courierId: typeof source.courierId === "string" ? source.courierId : null,
+      createdAt: String(source.createdAt ?? now()),
+      feeCents: cents ? numberFrom(source.feeCents) : centsFrom(source.fee, null),
+      paymentStatus: source.paymentStatus === "paid" ? "paid" : "unpaid",
+      paymentMethod:
+        source.paymentMethod === "cash" ||
+        source.paymentMethod === "card" ||
+        source.paymentMethod === "transfer" ||
+        source.paymentMethod === "mixed"
+          ? source.paymentMethod
+          : null,
+    };
+  });
+
+  const sales: Sale[] = asArray(raw.sales).map(value => {
+    const source = asRecord(value);
+    const subtotalCents = cents
+      ? numberFrom(source.subtotalCents)
+      : centsFrom(source.subtotal, null);
+    const taxCentsValue = cents ? numberFrom(source.taxCents) : centsFrom(source.tax, null);
+    const costCents = cents ? numberFrom(source.costCents) : centsFrom(source.cost, null);
+    const totalCents = cents ? numberFrom(source.totalCents) : centsFrom(source.total, null);
+    let payments: PaymentAllocation[] = asArray(source.payments).map(line => {
+      const payment = asRecord(line);
+      return {
+        method: payment.method as PaymentAllocation["method"],
+        amountCents: cents ? numberFrom(payment.amountCents) : centsFrom(payment.amount, null),
+        ...(typeof payment.label === "string" && payment.label ? { label: payment.label } : {}),
+      };
+    });
+    if (!payments.length) {
+      const fallbackMethod =
+        source.paymentMethod === "cash" ||
+        source.paymentMethod === "card" ||
+        source.paymentMethod === "transfer"
+          ? source.paymentMethod
+          : "cash";
+      payments = [{ method: fallbackMethod, amountCents: totalCents }];
+    }
+    return {
+      id: String(source.id ?? ""),
+      code: String(source.code ?? ""),
+      orderIds: asArray(source.orderIds).map(orderId => String(orderId)),
+      subtotalCents,
+      taxCents: taxCentsValue,
+      costCents,
+      totalCents,
+      paymentMethod: (source.paymentMethod ?? "cash") as PaymentMethod,
+      payments,
+      createdAt: String(source.createdAt ?? now()),
+      employeeId: String(source.employeeId ?? ""),
+    };
+  });
+
+  const shifts: Shift[] = asArray(raw.shifts).map(value => {
+    const source = asRecord(value);
+    const countedRaw = cents ? source.countedCashCents : source.countedCash;
+    const differenceRaw = cents ? source.differenceCents : source.difference;
+    return {
+      id: String(source.id ?? ""),
+      code: String(source.code ?? ""),
+      openedBy: String(source.openedBy ?? ""),
+      openedAt: String(source.openedAt ?? now()),
+      openingFloatCents: cents
+        ? numberFrom(source.openingFloatCents)
+        : centsFrom(source.openingFloat, null),
+      status: source.status === "closed" ? "closed" : "open",
+      closedAt: typeof source.closedAt === "string" ? source.closedAt : null,
+      countedCashCents:
+        countedRaw === null || countedRaw === undefined
+          ? null
+          : cents
+            ? numberFrom(countedRaw)
+            : centsFrom(countedRaw, null),
+      differenceCents:
+        differenceRaw === null || differenceRaw === undefined
+          ? null
+          : cents
+            ? numberFrom(differenceRaw)
+            : centsFrom(differenceRaw, null),
+    };
+  });
+
+  const cashMovements: CashMovement[] = asArray(raw.cashMovements).map(value => {
+    const source = asRecord(value);
+    return {
+      id: String(source.id ?? ""),
+      shiftId: String(source.shiftId ?? ""),
+      type: source.type === "out" ? "out" : "in",
+      amountCents: cents ? numberFrom(source.amountCents) : centsFrom(source.amount, null),
+      reason: String(source.reason ?? ""),
+      createdAt: String(source.createdAt ?? now()),
+      employeeId: String(source.employeeId ?? ""),
+    };
+  });
+
+  return {
+    moneyVersion: 2,
+    settings,
+    employees,
+    products,
+    tables: asArray(raw.tables) as RestaurantTable[],
+    orders,
+    deliveries,
+    sales,
+    shifts,
+    cashMovements,
+    inventoryMovements: asArray(raw.inventoryMovements) as InventoryMovement[],
+    attendance: asArray(raw.attendance) as Attendance[],
+    audit: asArray(raw.audit) as AuditEntry[],
+    counters: {
+      order: numberFrom(asRecord(raw.counters).order),
+      delivery: numberFrom(asRecord(raw.counters).delivery),
+      sale: numberFrom(asRecord(raw.counters).sale),
+      shift: numberFrom(asRecord(raw.counters).shift),
+    },
+  };
+}
+
 function seedData(): Data {
   const bootstrapPin = process.env.UASTASI_INITIAL_ADMIN_PIN || (process.env.NODE_ENV === "production" ? undefined : "1234");
   if (!/^\d{4}$/.test(bootstrapPin || "")) throw new Error("Define UASTASI_INITIAL_ADMIN_PIN con cuatro dígitos seguros antes de crear una instalación nueva.");
   const employees: Employee[] = [
-    { id: "emp-admin", name: "Administrador inicial", role: "admin", pinHash: hashPin(bootstrapPin as string), active: true, hourlyRate: 0 },
+    { id: "emp-admin", name: "Administrador inicial", role: "admin", pinHash: hashPin(bootstrapPin as string), active: true, hourlyRateCents: 0 },
   ];
   const productSeed: Array<[string, string, string, number, number, number, number, Station, string]> = [
     ["ENT-001", "Ensalada César", "Entradas", 8.5, 3.2, 25, 8, "kitchen", "🥗"],
@@ -328,8 +617,8 @@ function seedData(): Data {
     name,
     type: "sellable",
     category,
-    price,
-    cost,
+    priceCents: toCents(price),
+    costCents: toCents(cost),
     stock,
     minStock,
     station,
@@ -338,9 +627,9 @@ function seedData(): Data {
     recipe: [],
   }));
   const ingredients: Product[] = [
-    { id: "ing-brioche", sku: "ING-001", name: "Pan brioche", type: "ingredient", category: "Insumos", price: 0, cost: 0.45, stock: 120, minStock: 24, station: "kitchen", active: true, emoji: "🥖", recipe: [] },
-    { id: "ing-beef", sku: "ING-002", name: "Carne de res 150g", type: "ingredient", category: "Insumos", price: 0, cost: 1.8, stock: 80, minStock: 20, station: "kitchen", active: true, emoji: "🥩", recipe: [] },
-    { id: "ing-coffee", sku: "ING-003", name: "Café molido", type: "ingredient", category: "Insumos", price: 0, cost: 0.28, stock: 95, minStock: 18, station: "bar", active: true, emoji: "☕", recipe: [] },
+    { id: "ing-brioche", sku: "ING-001", name: "Pan brioche", type: "ingredient", category: "Insumos", priceCents: 0, costCents: toCents(0.45), stock: 120, minStock: 24, station: "kitchen", active: true, emoji: "🥖", recipe: [] },
+    { id: "ing-beef", sku: "ING-002", name: "Carne de res 150g", type: "ingredient", category: "Insumos", priceCents: 0, costCents: toCents(1.8), stock: 80, minStock: 20, station: "kitchen", active: true, emoji: "🥩", recipe: [] },
+    { id: "ing-coffee", sku: "ING-003", name: "Café molido", type: "ingredient", category: "Insumos", priceCents: 0, costCents: toCents(0.28), stock: 95, minStock: 18, station: "bar", active: true, emoji: "☕", recipe: [] },
   ];
   sellableProducts.find(product => product.sku === "PLA-001")!.recipe = [{ ingredientId: "ing-brioche", qty: 1 }, { ingredientId: "ing-beef", qty: 1 }];
   sellableProducts.find(product => product.sku === "BEB-002")!.recipe = [{ ingredientId: "ing-coffee", qty: 1 }];
@@ -351,6 +640,7 @@ function seedData(): Data {
     reason: "Stock inicial", createdAt: now(), employeeId: "system", resultingStock: product.stock,
   }));
   return {
+    moneyVersion: 2,
     settings: { ...defaultBusinessSettings, features: { ...defaultBusinessSettings.features } },
     employees, products, tables, orders: [], deliveries: [], sales: [], shifts: [], cashMovements: [], inventoryMovements, attendance: [], audit: [],
     counters: { order: 0, delivery: 0, sale: 0, shift: 0 },
@@ -419,7 +709,7 @@ export class LocalPosStore {
     const saved = this.client!.connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     let recoveredFromCorruptState = false;
     if (saved?.payload) {
-      try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); return; }
+      try { this.data = normalizeStoreData(JSON.parse(saved.payload)); return; }
       catch {
         this.quarantineCorruptState(saved.payload);
         recoveredFromCorruptState = true;
@@ -476,20 +766,16 @@ export class LocalPosStore {
   private loadLegacyJson(): Data | null {
     if (!existsSync(this.legacyJsonPath)) return null;
     try {
-      const parsed = JSON.parse(readFileSync(this.legacyJsonPath, "utf8")) as Data;
-      return parsed?.employees?.length && parsed?.products?.length ? this.normalizeData(parsed) : null;
+      const raw = asRecord(JSON.parse(readFileSync(this.legacyJsonPath, "utf8")));
+      return Array.isArray(raw.employees) &&
+        raw.employees.length &&
+        Array.isArray(raw.products) &&
+        raw.products.length
+        ? normalizeStoreData(raw)
+        : null;
     } catch {
       return null;
     }
-  }
-
-  private normalizeData(parsed: Data): Data {
-    parsed.products = parsed.products.map(product => ({ ...product, type: product.type || "sellable", recipe: product.recipe || [] }));
-    parsed.sales = parsed.sales.map(sale => ({ ...sale, payments: sale.payments?.length ? sale.payments : [{ method: sale.paymentMethod === "mixed" ? "cash" : sale.paymentMethod, amount: sale.total }] }));
-    const profile = (parsed.settings?.profile || "restaurant") as BusinessProfile;
-    parsed.settings = { ...defaultBusinessSettings, ...parsed.settings, profile, features: { ...profileDefaults[profile].features, ...parsed.settings?.features } };
-    parsed.counters = { order: 0, delivery: 0, sale: 0, shift: 0, ...parsed.counters };
-    return parsed;
   }
 
   private audit(actor: string, event: string, detail: string) {
@@ -617,7 +903,7 @@ export class LocalPosStore {
     this.openDatabase();
     const saved = this.client!.connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     if (!saved?.payload) throw new Error("El respaldo no contiene datos válidos.");
-    this.data = this.normalizeData(JSON.parse(saved.payload) as Data);
+    this.data = normalizeStoreData(JSON.parse(saved.payload));
     this.sessions.clear();
     this.audit(actor.name, "RESTAURACIÓN", `Restauró el respaldo ${safeFileName}.`);
     this.persist();
@@ -636,7 +922,16 @@ export class LocalPosStore {
     if (pendingOrders && input.profile !== this.data.settings.profile) throw new Error("Cierra o cobra las comandas pendientes antes de cambiar el perfil de negocio.");
     const preset = profileDefaults[input.profile];
     this.data.tables = tablesForProfile(input.profile);
-    this.data.settings = { ...this.data.settings, businessName: input.businessName.trim(), profile: input.profile, features: { ...preset.features }, taxRate, deliveryFee, lanAddress: input.lanAddress?.trim() || "", setupCompleted: true };
+    this.data.settings = {
+      ...this.data.settings,
+      businessName: input.businessName.trim(),
+      profile: input.profile,
+      features: { ...preset.features },
+      taxRate,
+      deliveryFeeCents: toCents(deliveryFee),
+      lanAddress: input.lanAddress?.trim() || "",
+      setupCompleted: true,
+    };
     this.audit(actor.name, "CONFIGURACIÓN", `Aplicó el perfil ${preset.label}.`);
     this.persist();
     return this.data.settings;
@@ -652,7 +947,14 @@ export class LocalPosStore {
     if (new Set(staff.map(employee => employee.pin)).size !== staff.length || staff.some(employee => employee.pin === input.adminPin)) throw new Error("Cada PIN inicial debe ser diferente.");
     admin.pinHash = hashPin(input.adminPin);
     const settings = this.configureBusiness(admin.id, input);
-    this.data.employees.push(...staff.map(employee => ({ id: randomUUID(), name: employee.name.trim(), role: employee.role, pinHash: hashPin(employee.pin), active: true, hourlyRate: Math.max(0, Number(employee.hourlyRate) || 0) })));
+    this.data.employees.push(...staff.map(employee => ({
+      id: randomUUID(),
+      name: employee.name.trim(),
+      role: employee.role,
+      pinHash: hashPin(employee.pin),
+      active: true,
+      hourlyRateCents: toCents(Math.max(0, Number(employee.hourlyRate) || 0)),
+    })));
     this.audit(admin.name, "SEGURIDAD", "Completó la instalación inicial y reemplazó el PIN temporal.");
     this.persist();
     return settings;
@@ -724,15 +1026,24 @@ export class LocalPosStore {
       delivery = {
         id: randomUUID(), code: this.nextCode("delivery", "DEL"), type: input.origin === "delivery" ? "delivery" : "pickup",
         customerName: input.customerName!.trim(), phone: input.phone?.trim() || "Sin teléfono", address: input.address?.trim() || "Retiro en local",
-        status: "received", courierId: null, createdAt: now(), fee: input.origin === "delivery" ? this.data.settings.deliveryFee : 0,
+        status: "received", courierId: null, createdAt: now(), feeCents: input.origin === "delivery" ? this.data.settings.deliveryFeeCents : 0,
         paymentStatus: input.paymentMethod ? "paid" : "unpaid", paymentMethod: input.paymentMethod || null,
       };
       this.data.deliveries.unshift(delivery);
     }
     const groupId = randomUUID();
     const groups = new Map<Station, OrderItem[]>();
+    const lineTaxRatePct = roundHalfUp(this.data.settings.taxRate * 100);
     normalizedItems.forEach(({ product, qty, note }) => {
-      const line: OrderItem = { productId: product.id, name: product.name, qty, price: product.price, cost: product.cost, note };
+      const line: OrderItem = {
+        productId: product.id,
+        name: product.name,
+        qty,
+        priceCents: product.priceCents,
+        costCents: product.costCents,
+        taxRatePct: lineTaxRatePct,
+        note,
+      };
       const destination: Station = !this.data.settings.features.barStation && product.station === "bar" ? "kitchen" : !this.data.settings.features.kitchenStation && product.station === "kitchen" ? "bar" : product.station;
       const lines = groups.get(destination) || [];
       lines.push(line);
@@ -762,7 +1073,7 @@ export class LocalPosStore {
       orderIds.push(order.id);
       createdOrders.push(order);
     }
-    if (input.paymentMethod) this.registerSale(actor, orderIds, input.paymentMethod, delivery?.fee || 0);
+    if (input.paymentMethod) this.registerSale(actor, orderIds, input.paymentMethod, delivery?.feeCents ?? 0);
     this.audit(actor.name, "ORDEN", `Creó ${orderIds.length} comanda(s) para ${input.origin}.`);
     const commandId = input.commandId?.trim() || randomUUID();
     this.persist(this.orderPrintPlans(createdOrders, commandId));
@@ -804,7 +1115,7 @@ export class LocalPosStore {
     this.persist();
   }
 
-  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[], commandId?: string) {
+  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentInput[], commandId?: string) {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const orders = this.data.orders.filter(order => order.tableId === tableId && order.paymentStatus === "unpaid" && order.status !== "cancelled");
     if (!orders.length) throw new Error("Esta mesa no tiene comandas pendientes de cobro.");
@@ -836,7 +1147,7 @@ export class LocalPosStore {
     return { fromTableId, toTableId, orderIds: orders.map(order => order.id) };
   }
 
-  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[], commandId?: string) {
+  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentInput[], commandId?: string) {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const delivery = this.data.deliveries.find(item => item.id === deliveryId);
     if (!delivery) throw new Error("El pedido no existe.");
@@ -845,7 +1156,7 @@ export class LocalPosStore {
     orders.forEach(order => { order.paymentStatus = "paid"; order.paymentMethod = paymentMethod; order.paidAt = now(); });
     delivery.paymentStatus = "paid";
     delivery.paymentMethod = paymentMethod;
-    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, delivery.fee, payments);
+    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, delivery.feeCents, payments);
     this.audit(actor.name, "COBRO", `Cobró ${delivery.code} con ${paymentMethod}.`);
     const command = commandId?.trim() || randomUUID();
     const context = `${delivery.type === "delivery" ? "Delivery" : "Pickup"} ${delivery.code} · Cajero: ${actor.name}`;
@@ -853,34 +1164,48 @@ export class LocalPosStore {
     return sale;
   }
 
-  private registerSale(actor: Employee, orderIds: string[], paymentMethod: PaymentMethod, serviceFee: number, suppliedPayments?: PaymentAllocation[]) {
+  private registerSale(actor: Employee, orderIds: string[], paymentMethod: PaymentMethod, serviceFeeCents: number, suppliedPayments?: PaymentInput[]) {
     const orders = this.data.orders.filter(order => orderIds.includes(order.id));
     const items = orders.flatMap(order => order.items);
+    const taxRatePct = roundHalfUp(this.data.settings.taxRate * 100);
     const subtotalCents = sumCents([
-      ...items.map(item => toCents(item.price) * item.qty),
-      toCents(serviceFee),
+      ...items.map(item => item.priceCents * item.qty),
+      serviceFeeCents,
     ]);
-    const tax = taxCents(subtotalCents, this.data.settings.taxRate * 100);
-    const cost = sumCents(items.map(item => toCents(item.cost) * item.qty));
-    const totalCents = subtotalCents + tax;
+    const taxCentsValue = sumCents([
+      ...items.map(item => percentOfCents(item.priceCents * item.qty, item.taxRatePct)),
+      percentOfCents(serviceFeeCents, taxRatePct),
+    ]);
+    const costCents = sumCents(items.map(item => item.costCents * item.qty));
+    const totalCents = subtotalCents + taxCentsValue;
     const mixedPayments = (suppliedPayments || []).flatMap(payment => {
-      const rawAmount = Number(payment.amount);
-      if (!Number.isFinite(rawAmount) || !["cash", "card", "transfer"].includes(payment.method)) return [];
-      const cents = toCents(rawAmount);
-      if (cents <= 0) return [];
-      return [{ method: payment.method, amount: fromCents(cents), label: payment.label?.trim() || undefined }];
+      const amountCents =
+        typeof payment.amountCents === "number"
+          ? payment.amountCents
+          : Number.isFinite(Number(payment.amount))
+            ? toCents(Number(payment.amount))
+            : NaN;
+      if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || !["cash", "card", "transfer"].includes(payment.method)) {
+        return [];
+      }
+      return [{ method: payment.method, amountCents, label: payment.label?.trim() || undefined }];
     });
-    const payments = paymentMethod === "mixed" ? mixedPayments : [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amount: fromCents(totalCents) }];
-    const paidCents = sumCents(payments.map(payment => toCents(payment.amount)));
-    if (!payments.length || paidCents !== totalCents) throw new Error("El desglose de pago no coincide con el total de la venta.");
+    const payments: PaymentAllocation[] =
+      paymentMethod === "mixed"
+        ? mixedPayments
+        : [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amountCents: totalCents }];
+    if (payments.length === 0) throw new Error("El desglose de pago no coincide con el total de la venta.");
+    for (const payment of payments) assertIntegerCents(payment.amountCents, "amountCents");
+    const paidCents = sumCents(payments.map(payment => payment.amountCents));
+    if (paidCents !== totalCents) throw new Error("El desglose de pago no coincide con el total de la venta.");
     const sale: Sale = {
       id: randomUUID(),
       code: this.nextCode("sale", "VTA"),
       orderIds,
-      subtotal: fromCents(subtotalCents),
-      tax: fromCents(tax),
-      cost: fromCents(cost),
-      total: fromCents(totalCents),
+      subtotalCents,
+      taxCents: taxCentsValue,
+      costCents,
+      totalCents,
       paymentMethod,
       payments,
       createdAt: now(),
@@ -895,9 +1220,20 @@ export class LocalPosStore {
     if (this.data.shifts.some(shift => shift.status === "open")) throw new Error("Ya existe una caja abierta.");
     const amount = Number(openingFloat);
     if (!Number.isFinite(amount) || amount < 0) throw new Error("El fondo inicial debe ser cero o mayor.");
-    const shift: Shift = { id: randomUUID(), code: this.nextCode("shift", "TUR"), openedBy: actor.id, openedAt: now(), openingFloat: asLegacyPesos(amount), status: "open", closedAt: null, countedCash: null, difference: null };
+    const openingFloatCents = toCents(amount);
+    const shift: Shift = {
+      id: randomUUID(),
+      code: this.nextCode("shift", "TUR"),
+      openedBy: actor.id,
+      openedAt: now(),
+      openingFloatCents,
+      status: "open",
+      closedAt: null,
+      countedCashCents: null,
+      differenceCents: null,
+    };
     this.data.shifts.unshift(shift);
-    this.audit(actor.name, "CAJA", `Abrió ${shift.code} con fondo ${amount}.`);
+    this.audit(actor.name, "CAJA", `Abrió ${shift.code} con fondo ${formatMoney(openingFloatCents)}.`);
     this.persist();
     return shift;
   }
@@ -908,8 +1244,9 @@ export class LocalPosStore {
     if (!shift) throw new Error("Abre una caja antes de registrar movimientos.");
     const amount = Number(input.amount);
     if (!Number.isFinite(amount) || amount <= 0 || !input.reason?.trim()) throw new Error("Indica un importe y un motivo válidos.");
-    this.data.cashMovements.unshift({ id: randomUUID(), shiftId: shift.id, type: input.type, amount: asLegacyPesos(amount), reason: input.reason.trim(), createdAt: now(), employeeId: actor.id });
-    this.audit(actor.name, "CAJA", `${input.type === "in" ? "Entrada" : "Salida"} de caja: ${amount}.`);
+    const amountCents = toCents(amount);
+    this.data.cashMovements.unshift({ id: randomUUID(), shiftId: shift.id, type: input.type, amountCents, reason: input.reason.trim(), createdAt: now(), employeeId: actor.id });
+    this.audit(actor.name, "CAJA", `${input.type === "in" ? "Entrada" : "Salida"} de caja: ${formatMoney(amountCents)}.`);
     this.persist();
   }
 
@@ -926,43 +1263,103 @@ export class LocalPosStore {
       this.data.sales
         .filter(sale => sale.createdAt >= shift.openedAt && sale.createdAt <= shift.closedAt!)
         .flatMap(sale =>
-          sale.payments.filter(payment => payment.method === "cash").map(payment => toCents(payment.amount)),
+          sale.payments.filter(payment => payment.method === "cash").map(payment => payment.amountCents),
         ),
     );
     const movements = this.data.cashMovements.filter(movement => movement.shiftId === shift.id);
     const entriesCents = sumCents(
-      movements.filter(movement => movement.type === "in").map(movement => toCents(movement.amount)),
+      movements.filter(movement => movement.type === "in").map(movement => movement.amountCents),
     );
     const exitsCents = sumCents(
-      movements.filter(movement => movement.type === "out").map(movement => toCents(movement.amount)),
+      movements.filter(movement => movement.type === "out").map(movement => movement.amountCents),
     );
-    const expectedCents = toCents(shift.openingFloat) + cashSalesCents + entriesCents - exitsCents;
+    const expectedCents = shift.openingFloatCents + cashSalesCents + entriesCents - exitsCents;
     const countedCents = toCents(counted);
     const differenceCents = countedCents - expectedCents;
-    const expected = fromCents(expectedCents);
-    shift.status = "closed"; shift.closedAt = now(); shift.countedCash = fromCents(countedCents); shift.difference = fromCents(differenceCents);
-    this.audit(actor.name, "CAJA", `Cerró ${shift.code} con diferencia ${shift.difference}.`);
+    shift.status = "closed";
+    shift.closedAt = now();
+    shift.countedCashCents = countedCents;
+    shift.differenceCents = differenceCents;
+    this.audit(actor.name, "CAJA", `Cerró ${shift.code} con diferencia ${formatMoney(differenceCents)}.`);
     this.persist();
-    return { shift, expected };
+    return { shift, expectedCents };
   }
 
-  saveProduct(employeeId: string, input: Partial<Product> & { id?: string }) {
+  saveProduct(employeeId: string, input: SaveProductInput) {
     const actor = this.hasRole(employeeId, ["admin"]);
-    const price = Number(input.price); const cost = Number(input.cost); const stock = Number(input.stock); const minStock = Number(input.minStock);
-    if (!input.name?.trim() || !input.category?.trim() || !input.sku?.trim() || !["kitchen", "bar"].includes(input.station || "") || !["sellable", "ingredient"].includes(input.type || "")) throw new Error("Completa nombre, SKU, tipo, categoría y estación.");
-    if (![price, cost, stock, minStock].every(Number.isFinite) || price < 0 || cost < 0 || stock < 0 || minStock < 0) throw new Error("Revisa los valores numéricos del producto.");
     let product = input.id ? this.data.products.find(item => item.id === input.id) : undefined;
+    const name = (input.name ?? product?.name ?? "").trim();
+    const sku = (input.sku ?? product?.sku ?? "").trim();
+    const category = (input.category ?? product?.category ?? "").trim();
+    const type = input.type ?? product?.type;
+    const station = input.station ?? product?.station;
+    if (
+      !name ||
+      !category ||
+      !sku ||
+      (station !== "kitchen" && station !== "bar") ||
+      (type !== "sellable" && type !== "ingredient")
+    ) {
+      throw new Error("Completa nombre, SKU, tipo, categoría y estación.");
+    }
+    const stock = Number(input.stock ?? product?.stock);
+    const minStock = Number(input.minStock ?? product?.minStock);
+    const priceCents =
+      input.price !== undefined
+        ? Number.isFinite(Number(input.price)) && Number(input.price) >= 0
+          ? toCents(Number(input.price))
+          : NaN
+        : input.priceCents !== undefined
+          ? input.priceCents
+          : (product?.priceCents ?? 0);
+    const costCents =
+      input.cost !== undefined
+        ? Number.isFinite(Number(input.cost)) && Number(input.cost) >= 0
+          ? toCents(Number(input.cost))
+          : NaN
+        : input.costCents !== undefined
+          ? input.costCents
+          : (product?.costCents ?? 0);
+    if (![stock, minStock].every(Number.isFinite) || stock < 0 || minStock < 0) throw new Error("Revisa los valores numéricos del producto.");
+    if (!Number.isSafeInteger(priceCents) || priceCents < 0 || !Number.isSafeInteger(costCents) || costCents < 0) throw new Error("Revisa los valores numéricos del producto.");
     if (product) {
       const previousStock = product.stock;
-      Object.assign(product, { ...input, type: input.type!, recipe: input.recipe || product.recipe || [], price: asLegacyPesos(price), cost: asLegacyPesos(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), active: input.active ?? true });
+      Object.assign(product, {
+        sku,
+        name,
+        type,
+        category,
+        priceCents,
+        costCents,
+        stock: Math.floor(stock),
+        minStock: Math.floor(minStock),
+        station,
+        active: input.active ?? true,
+        emoji: input.emoji?.trim() || product.emoji || "🍽️",
+        recipe: input.recipe || product.recipe || [],
+      });
       const stockChange = product.stock - previousStock;
       if (stockChange !== 0) {
         this.data.inventoryMovements.unshift({ id: randomUUID(), productId: product.id, productName: product.name, type: "adjustment", qty: stockChange, reason: "Edición de producto", createdAt: now(), employeeId: actor.id, resultingStock: product.stock });
       }
       this.audit(actor.name, "PRODUCTO", `Actualizó ${product.name}.`);
     } else {
-      if (this.data.products.some(item => item.sku.toLowerCase() === input.sku!.trim().toLowerCase())) throw new Error("El SKU ya está en uso.");
-      product = { id: randomUUID(), sku: input.sku.trim(), name: input.name.trim(), type: input.type!, category: input.category.trim(), price: asLegacyPesos(price), cost: asLegacyPesos(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), station: input.station!, active: true, emoji: input.emoji?.trim() || "🍽️", recipe: input.recipe || [] };
+      if (this.data.products.some(item => item.sku.toLowerCase() === sku.toLowerCase())) throw new Error("El SKU ya está en uso.");
+      product = {
+        id: randomUUID(),
+        sku,
+        name,
+        type,
+        category,
+        priceCents,
+        costCents,
+        stock: Math.floor(stock),
+        minStock: Math.floor(minStock),
+        station,
+        active: true,
+        emoji: input.emoji?.trim() || "🍽️",
+        recipe: input.recipe || [],
+      };
       this.data.products.unshift(product);
       this.audit(actor.name, "PRODUCTO", `Creó ${product.name}.`);
     }
@@ -1006,10 +1403,11 @@ export class LocalPosStore {
     if (!input.name?.trim() || !["admin", "cashier", "waiter", "kitchen", "courier"].includes(input.role)) throw new Error("Indica un nombre y un rol válidos.");
     const hourlyRate = Number(input.hourlyRate);
     if (!Number.isFinite(hourlyRate) || hourlyRate < 0) throw new Error("La tarifa por hora no es válida.");
+    const hourlyRateCents = toCents(hourlyRate);
     if (input.pin && !/^\d{4}$/.test(input.pin)) throw new Error("El PIN debe tener cuatro dígitos.");
     const current = input.id ? this.data.employees.find(employee => employee.id === input.id) : undefined;
     if (current) {
-      current.name = input.name.trim(); current.role = input.role; current.hourlyRate = hourlyRate; current.active = input.active ?? true;
+      current.name = input.name.trim(); current.role = input.role; current.hourlyRateCents = hourlyRateCents; current.active = input.active ?? true;
       if (input.pin) current.pinHash = hashPin(input.pin);
       this.audit(actor.name, "PERSONAL", `Actualizó a ${current.name}.`);
       this.persist();
@@ -1017,7 +1415,7 @@ export class LocalPosStore {
       return publicEmployee;
     }
     if (!input.pin) throw new Error("Indica un PIN de cuatro dígitos para el nuevo empleado.");
-    const employee: Employee = { id: randomUUID(), name: input.name.trim(), role: input.role, pinHash: hashPin(input.pin), active: input.active ?? true, hourlyRate };
+    const employee: Employee = { id: randomUUID(), name: input.name.trim(), role: input.role, pinHash: hashPin(input.pin), active: input.active ?? true, hourlyRateCents };
     this.data.employees.unshift(employee);
     this.audit(actor.name, "PERSONAL", `Creó a ${employee.name}.`);
     this.persist();
@@ -1157,10 +1555,10 @@ export class LocalPosStore {
         date: new Date(sale.createdAt),
         context,
         items: aggregateTicketLines(orders),
-        subtotalCents: toCents(sale.subtotal),
-        taxCents: toCents(sale.tax),
-        taxRatePct: roundHalfUp(this.data.settings.taxRate * 100),
-        totalCents: toCents(sale.total),
+        subtotalCents: sale.subtotalCents,
+        taxCents: sale.taxCents,
+        taxRatePct: orders.flatMap(order => order.items)[0]?.taxRatePct ?? roundHalfUp(this.data.settings.taxRate * 100),
+        totalCents: sale.totalCents,
         payments: this.ticketPayments(sale),
       }),
     };
@@ -1182,11 +1580,11 @@ export class LocalPosStore {
           address: delivery.type === "delivery" ? delivery.address : undefined,
         },
         items: aggregateTicketLines(orders).map(line => ({ qty: line.qty, name: line.name, note: line.note })),
-        shippingCents: toCents(delivery.fee),
-        subtotalCents: toCents(sale.subtotal),
-        taxCents: toCents(sale.tax),
-        taxRatePct: roundHalfUp(this.data.settings.taxRate * 100),
-        totalCents: toCents(sale.total),
+        shippingCents: delivery.feeCents,
+        subtotalCents: sale.subtotalCents,
+        taxCents: sale.taxCents,
+        taxRatePct: orders.flatMap(order => order.items)[0]?.taxRatePct ?? roundHalfUp(this.data.settings.taxRate * 100),
+        totalCents: sale.totalCents,
         payments: this.ticketPayments(sale),
         paid: true,
         packingNotes: this.settingText(db, "print.packing_notes"),
@@ -1195,7 +1593,7 @@ export class LocalPosStore {
   }
 
   private ticketPayments(sale: Sale) {
-    return sale.payments.map(payment => ({ label: paymentTicketLabel(payment), amountCents: toCents(payment.amount) }));
+    return sale.payments.map(payment => ({ label: paymentTicketLabel(payment), amountCents: payment.amountCents }));
   }
 
   private settingText(db: StoreDb, key: string): string | undefined {
@@ -1230,8 +1628,8 @@ export class LocalPosStore {
 
   private buildReports() {
     const sales = this.data.sales;
-    const revenueCents = sumCents(sales.map(sale => toCents(sale.total)));
-    const costCents = sumCents(sales.map(sale => toCents(sale.cost)));
+    const revenueCents = sumCents(sales.map(sale => sale.totalCents));
+    const costCents = sumCents(sales.map(sale => sale.costCents));
     const orders = this.data.orders.filter(order => order.status !== "cancelled").length;
     const avgTicketCents = sales.length ? roundHalfUp(revenueCents / sales.length) : 0;
     const lowStock = this.data.products.filter(product => product.stock <= product.minStock).length;
@@ -1239,16 +1637,16 @@ export class LocalPosStore {
       const employee = this.data.employees.find(item => item.id === entry.employeeId);
       const end = entry.checkOut ? new Date(entry.checkOut).getTime() : Date.now();
       const hours = Math.max(0, end - new Date(entry.checkIn).getTime()) / 3_600_000;
-      return total + hours * toCents(employee?.hourlyRate || 0);
+      return total + hours * (employee?.hourlyRateCents || 0);
     }, 0));
     return {
-      revenue: fromCents(revenueCents),
-      cost: fromCents(costCents),
-      profit: fromCents(revenueCents - costCents - laborCents),
+      revenueCents,
+      costCents,
+      profitCents: revenueCents - costCents - laborCents,
       orders,
-      avgTicket: fromCents(avgTicketCents),
+      avgTicketCents,
       lowStock,
-      labor: fromCents(laborCents),
+      laborCents,
     };
   }
 }

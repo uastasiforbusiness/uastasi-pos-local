@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashPin, LocalPosStore } from "./store";
-import { sumCents, toCents } from "../../shared/money";
+import { percentOfCents, sumCents } from "../../shared/money";
 import type { PosTransaction } from "../db/client";
 import { createPrinter, setPrinterRoute, setSetting } from "../modules/configuracion/service";
 import { PrintJobsRepo } from "../modules/impresion/repo";
@@ -100,7 +100,12 @@ function createPayableTable(price: number, taxRate: number) {
   const { id: adminId } = store.authenticate("1234").employee;
   const { id: cashierId } = store.authenticate("2222").employee;
   const { settings, products, tables } = store.publicState();
-  store.configureBusiness(adminId, { ...settings, taxRate });
+  store.configureBusiness(adminId, {
+    businessName: settings.businessName,
+    profile: settings.profile,
+    taxRate,
+    deliveryFee: 0,
+  });
   const product = products.find(item => item.type === "sellable")!;
   store.saveProduct(adminId, { ...product, price });
   const tableId = tables[0]!.id;
@@ -126,8 +131,11 @@ describe("Cobros de mesa", () => {
     store.openShift(cashierId, 5);
     const sale = store.checkoutTable(cashierId, tableId, "cash");
 
-    expect(sale.payments).toEqual([{ method: "cash", amount: 10 }]);
-    expect(store.closeShift(cashierId, 15)).toMatchObject({ expected: 15, shift: { difference: 0 } });
+    expect(sale.payments).toEqual([{ method: "cash", amountCents: 1000 }]);
+    expect(store.closeShift(cashierId, 15)).toMatchObject({
+      expectedCents: 1500,
+      shift: { differenceCents: 0 },
+    });
   });
 
   for (const { label, amount } of [
@@ -149,8 +157,8 @@ describe("Cobros de mesa", () => {
     const { store, cashierId, tableId } = createPayableTable(0.1, 0.05);
     const sale = store.checkoutTable(cashierId, tableId, "cash");
 
-    expect(sale).toMatchObject({ subtotal: 0.1, tax: 0.01, total: 0.11 });
-    expect(sale.payments).toEqual([{ method: "cash", amount: 0.11 }]);
+    expect(sale).toMatchObject({ subtotalCents: 10, taxCents: 1, totalCents: 11 });
+    expect(sale.payments).toEqual([{ method: "cash", amountCents: 11 }]);
   });
 
   it("omite aportaciones inválidas y conserva la etiqueta recortada del pago válido", () => {
@@ -162,7 +170,7 @@ describe("Cobros de mesa", () => {
       { method: "card", amount: 10, label: "  Persona 1  " },
     ]);
 
-    expect(sale.payments).toEqual([{ method: "card", amount: 10, label: "Persona 1" }]);
+    expect(sale.payments).toEqual([{ method: "card", amountCents: 1000, label: "Persona 1" }]);
   });
 });
 
@@ -280,7 +288,7 @@ describe("LocalPosStore", () => {
     rawStore.data.sales[0]!.createdAt = new Date(Date.now() - 60_000).toISOString();
     store.openShift(cashier.employee.id, 100);
     const close = store.closeShift(cashier.employee.id, 100);
-    expect(close.expected).toBe(100);
+    expect(close.expectedCents).toBe(10000);
   });
 
   it("divide una comanda de mesa entre cocina y bar, descuenta inventario y permite cobrarla", () => {
@@ -337,7 +345,7 @@ describe("LocalPosStore", () => {
     store.saveEmployee(admin.employee.id, { name: "Ana Servicio", role: "waiter", hourlyRate: 6.25, pin: "6789" });
     const employeeSession = store.authenticate("6789");
 
-    expect(employeeSession.employee).toMatchObject({ name: "Ana Servicio", role: "waiter", hourlyRate: 6.25 });
+    expect(employeeSession.employee).toMatchObject({ name: "Ana Servicio", role: "waiter", hourlyRateCents: 625 });
   });
 
   it("aplica un perfil de taquería y bloquea mesas desactivadas", () => {
@@ -416,15 +424,13 @@ describe("LocalPosStore", () => {
       recipe: [],
     });
 
-    expect(product.price).toBe(20);
-    expect(product.cost).toBe(2.68);
-    expect(Number.isInteger(toCents(product.price))).toBe(true);
-    expect(Number.isInteger(toCents(product.cost))).toBe(true);
-    expect(toCents(product.price)).toBe(2000);
-    expect(toCents(product.cost)).toBe(268);
+    expect(product.priceCents).toBe(2000);
+    expect(product.costCents).toBe(268);
+    expect(Number.isInteger(product.priceCents)).toBe(true);
+    expect(Number.isInteger(product.costCents)).toBe(true);
     const persisted = store.publicState().products.find(item => item.id === product.id)!;
-    expect(toCents(persisted.price)).toBe(2000);
-    expect(toCents(persisted.cost)).toBe(268);
+    expect(persisted.priceCents).toBe(2000);
+    expect(persisted.costCents).toBe(268);
   });
 
   it("calcula IVA 16 % sobre $270.00 = $43.20 exacto y pagos mixtos en centavos", () => {
@@ -452,20 +458,131 @@ describe("LocalPosStore", () => {
       items: [{ productId: product.id, qty: 1 }],
     });
     const sale = store.checkoutTable(cashier.employee.id, table.id, "mixed", [
-      { method: "cash", amount: 270, label: "Persona 1" },
-      { method: "transfer", amount: 43.2, label: "Persona 2" },
+      { method: "cash", amountCents: 27000, label: "Persona 1" },
+      { method: "transfer", amountCents: 4320, label: "Persona 2" },
     ]);
 
-    expect(toCents(sale.subtotal)).toBe(27000);
-    expect(toCents(sale.tax)).toBe(4320);
-    expect(toCents(sale.total)).toBe(31320);
-    const paymentCents = sale.payments.map(payment => toCents(payment.amount));
+    expect(sale.subtotalCents).toBe(27000);
+    expect(sale.taxCents).toBe(4320);
+    expect(sale.totalCents).toBe(31320);
+    const paymentCents = sale.payments.map(payment => payment.amountCents);
     expect(paymentCents).toEqual([27000, 4320]);
     expect(paymentCents.every(cents => Number.isInteger(cents))).toBe(true);
-    expect(sumCents(paymentCents)).toBe(toCents(sale.total));
+    expect(sumCents(paymentCents)).toBe(sale.totalCents);
     const persisted = store.publicState().sales[0]!;
-    expect(toCents(persisted.tax)).toBe(4320);
-    expect(toCents(persisted.total)).toBe(31320);
+    expect(persisted.taxCents).toBe(4320);
+    expect(persisted.totalCents).toBe(31320);
+  });
+
+  it("congela precio, costo e IVA por línea y no los altera si el IVA cambia antes de cobrar", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    const product = store.saveProduct(admin.employee.id, {
+      name: "Producto congelado",
+      sku: "FRZ-001",
+      type: "sellable",
+      category: "Platos fuertes",
+      priceCents: 27000,
+      costCents: 10000,
+      stock: 5,
+      minStock: 1,
+      station: "kitchen",
+      active: true,
+      emoji: "🍽️",
+      recipe: [],
+    });
+    const table = store.publicState().tables[0]!;
+    store.createOrder(cashier.employee.id, {
+      origin: "table",
+      tableId: table.id,
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    // Cambio de IVA posterior a la comanda: no debe alterar la línea ya congelada.
+    store.configureBusiness(admin.employee.id, {
+      businessName: "Restaurante de prueba",
+      profile: "restaurant",
+      taxRate: 0.08,
+      deliveryFee: 0,
+    });
+    const sale = store.checkoutTable(cashier.employee.id, table.id, "cash");
+    expect(sale).toMatchObject({ subtotalCents: 27000, taxCents: 4320, totalCents: 31320 });
+    expect(store.publicState().orders[0]!.items[0]).toMatchObject({
+      priceCents: 27000,
+      costCents: 10000,
+      taxRatePct: 16,
+    });
+  });
+
+  it("persiste el blob moneyVersion 2 solo con campos monetarios enteros en centavos", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    store.openShift(cashier.employee.id, 50);
+    store.addCashMovement(cashier.employee.id, { type: "in", amount: 2.5, reason: "Cambio" });
+    const state = store.publicState();
+    const product = state.products.find(item => item.type === "sellable")!;
+    const table = state.tables[0]!;
+    store.createOrder(cashier.employee.id, {
+      origin: "table",
+      tableId: table.id,
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const taxCentsValue = percentOfCents(product.priceCents, 16);
+    const totalCents = product.priceCents + taxCentsValue;
+    store.checkoutTable(cashier.employee.id, table.id, "mixed", [
+      { method: "cash", amountCents: 500 },
+      { method: "card", amountCents: totalCents - 500 },
+    ]);
+
+    const blob = JSON.parse(String(persistedPayload(store))) as Record<string, any>;
+    expect(blob.moneyVersion).toBe(2);
+    expect(blob.settings.deliveryFeeCents).toBe(0);
+    expect(blob.settings).not.toHaveProperty("deliveryFee");
+    expect(Number.isInteger(blob.employees[0].hourlyRateCents)).toBe(true);
+    expect(blob.employees[0]).not.toHaveProperty("hourlyRate");
+
+    const persistedProduct = (blob.products as Array<Record<string, unknown>>).find(
+      item => item.id === product.id,
+    )!;
+    expect(persistedProduct).toMatchObject({
+      priceCents: product.priceCents,
+      costCents: product.costCents,
+    });
+    expect(persistedProduct).not.toHaveProperty("price");
+    expect(persistedProduct).not.toHaveProperty("cost");
+
+    const persistedOrder = (blob.orders as Array<Record<string, any>>)[0]!;
+    const persistedItem = (persistedOrder.items as Array<Record<string, unknown>>)[0]!;
+    expect(persistedItem).toMatchObject({
+      priceCents: product.priceCents,
+      costCents: product.costCents,
+      taxRatePct: 16,
+    });
+    expect(persistedItem).not.toHaveProperty("price");
+    expect(persistedItem).not.toHaveProperty("cost");
+
+    const persistedSale = (blob.sales as Array<Record<string, any>>)[0]!;
+    expect(persistedSale).toMatchObject({
+      subtotalCents: product.priceCents,
+      taxCents: taxCentsValue,
+      totalCents,
+      costCents: product.costCents,
+    });
+    expect(persistedSale).not.toHaveProperty("total");
+    expect(persistedSale).not.toHaveProperty("subtotal");
+    expect(persistedSale).not.toHaveProperty("tax");
+    expect(persistedSale).not.toHaveProperty("cost");
+    for (const payment of persistedSale.payments as Array<Record<string, unknown>>) {
+      expect(Number.isInteger(payment.amountCents)).toBe(true);
+      expect(payment).not.toHaveProperty("amount");
+    }
+
+    const persistedShift = (blob.shifts as Array<Record<string, unknown>>)[0]!;
+    expect(persistedShift).toMatchObject({ openingFloatCents: 5000 });
+    expect(persistedShift).not.toHaveProperty("openingFloat");
+    const persistedMovement = (blob.cashMovements as Array<Record<string, unknown>>)[0]!;
+    expect(persistedMovement).toMatchObject({ amountCents: 250 });
+    expect(persistedMovement).not.toHaveProperty("amount");
   });
 
   it("registra el desglose de un cobro mixto y suma solo efectivo al corte", () => {
@@ -476,11 +593,22 @@ describe("LocalPosStore", () => {
     const table = state.tables[0]!;
     store.openShift(cashier.employee.id, 100);
     store.createOrder(cashier.employee.id, { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
-    const sale = store.checkoutTable(cashier.employee.id, table.id, "mixed", [{ method: "cash", amount: 5 }, { method: "card", amount: Number((product.price * 1.16 - 5).toFixed(2)) }]);
+    const totalCents = product.priceCents + percentOfCents(product.priceCents, 16);
+    const sale = store.checkoutTable(cashier.employee.id, table.id, "mixed", [
+      { method: "cash", amountCents: 500 },
+      { method: "card", amountCents: totalCents - 500 },
+    ]);
     const close = store.closeShift(cashier.employee.id, 105);
 
-    expect(sale).toMatchObject({ paymentMethod: "mixed", payments: [{ method: "cash", amount: 5 }, { method: "card", amount: 4.86 }] });
-    expect(close.expected).toBe(105);
+    expect(sale).toMatchObject({
+      paymentMethod: "mixed",
+      totalCents,
+      payments: [
+        { method: "cash", amountCents: 500 },
+        { method: "card", amountCents: totalCents - 500 },
+      ],
+    });
+    expect(close.expectedCents).toBe(10500);
   });
 
   it("registra aportaciones divididas con efectivo y transferencia en delivery", () => {
@@ -488,10 +616,16 @@ describe("LocalPosStore", () => {
     const cashier = store.authenticate("2222");
     const product = store.publicState().products.find(item => item.type === "sellable")!;
     const created = store.createOrder(cashier.employee.id, { origin: "delivery", customerName: "Cuenta dividida", phone: "5550001111", address: "Calle 2", items: [{ productId: product.id, qty: 1 }] });
-    const total = Number((product.price * 1.16).toFixed(2));
-    const sale = store.checkoutDelivery(cashier.employee.id, created.deliveryId!, "mixed", [{ method: "cash", amount: 3, label: "Persona 1" }, { method: "transfer", amount: Number((total - 3).toFixed(2)), label: "Persona 2" }]);
+    const totalCents = product.priceCents + percentOfCents(product.priceCents, 16);
+    const sale = store.checkoutDelivery(cashier.employee.id, created.deliveryId!, "mixed", [
+      { method: "cash", amountCents: 300, label: "Persona 1" },
+      { method: "transfer", amountCents: totalCents - 300, label: "Persona 2" },
+    ]);
 
-    expect(sale.payments).toEqual([{ method: "cash", amount: 3, label: "Persona 1" }, { method: "transfer", amount: Number((total - 3).toFixed(2)), label: "Persona 2" }]);
+    expect(sale.payments).toEqual([
+      { method: "cash", amountCents: 300, label: "Persona 1" },
+      { method: "transfer", amountCents: totalCents - 300, label: "Persona 2" },
+    ]);
     expect(store.publicState().deliveries.find(delivery => delivery.id === created.deliveryId)).toMatchObject({ paymentStatus: "paid", paymentMethod: "mixed" });
   });
 
@@ -526,7 +660,7 @@ describe("LocalPosStore", () => {
     const restored = store.publicState();
 
     expect(store.listBackups().some(item => item.fileName === backup.fileName)).toBe(true);
-    expect(restored.settings).toMatchObject({ businessName: "Café Respaldo", profile: "cafe", deliveryFee: 15 });
+    expect(restored.settings).toMatchObject({ businessName: "Café Respaldo", profile: "cafe", deliveryFeeCents: 1500 });
   });
 
   it("preserva en cuarentena un estado corrupto antes de resembrar la base", () => {
@@ -601,7 +735,12 @@ describe("LocalPosStore", () => {
 
     expect(existsSync(join(directory, "pos.db"))).toBe(true);
     expect(store.publicState().settings.businessName).toBe("Local Histórico");
-    expect(store.publicState().products[0]).toMatchObject({ name: "Taco histórico", type: "sellable" });
+    expect(store.publicState().products[0]).toMatchObject({
+      name: "Taco histórico",
+      type: "sellable",
+      priceCents: 3000,
+      costCents: 1200,
+    });
   });
 
   it("encola order_delta por estación y expo_ticket en la transacción del pedido sin duplicar en replay", () => {

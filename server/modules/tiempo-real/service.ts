@@ -165,7 +165,7 @@ function isSellableActive(product: Snapshot): boolean {
 
 /** Producto vendible sin costos ni receta (catálogo de estación / mesero). */
 function publicProduct(product: Snapshot): Snapshot {
-  const { cost: _cost, recipe: _recipe, ...safe } = product;
+  const { cost: _cost, costCents: _costCents, recipe: _recipe, ...safe } = product;
   return safe;
 }
 

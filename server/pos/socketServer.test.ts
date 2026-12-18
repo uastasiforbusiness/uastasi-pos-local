@@ -141,9 +141,9 @@ async function startSocketServer(store: LocalPosStore, options: RegisterPosSocke
 function countAudit(store: LocalPosStore, clause: string, ...params: unknown[]) {
   const row = store
     .getDatabaseClient()
-    .connection.prepare(`SELECT COUNT(*) AS total FROM audit_log WHERE ${clause}`)
-    .get(...params) as { total: number };
-  return Number(row.total);
+    .connection.prepare(`SELECT COUNT(*) AS count FROM audit_log WHERE ${clause}`)
+    .get(...params) as { count: number };
+  return Number(row.count);
 }
 
 afterEach(async () => {
@@ -455,7 +455,7 @@ describe("Socket.io POS local — eventos incrementales por rol (F2-08)", () => 
     expect(Number.isInteger(salePayload.subtotalCents)).toBe(true);
     expect(Number.isInteger(salePayload.taxCents)).toBe(true);
     expect(
-      salePayload.payments.reduce((total: number, payment: { amountCents: number }) => total + payment.amountCents, 0),
+      salePayload.payments.reduce((sum: number, payment: { amountCents: number }) => sum + payment.amountCents, 0),
     ).toBe(salePayload.totalCents);
     expect(shiftPayload).toMatchObject({
       shiftId: expect.any(String),
@@ -487,7 +487,7 @@ describe("Socket.io POS local — eventos incrementales por rol (F2-08)", () => 
     const table = state.tables[0]!;
     const product = state.products.find(item => item.type === "sellable")!;
     await emit(cashier, "order:create", { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
-    const total = Number((product.price * 1.16).toFixed(2));
+    const total = Number(((product.priceCents / 100) * 1.16).toFixed(2));
     const salePromise = waitForEvent(cashier, "sale:completed");
 
     await emit(cashier, "table:checkout", {
