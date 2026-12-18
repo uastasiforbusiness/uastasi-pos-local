@@ -50,12 +50,12 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 
 ## 6. Verificación
 
-Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F3-09; F4-02 actualizó la línea base a 58 archivos / 562 pruebas, F4-01 a 59 archivos / 573 pruebas, F4-05 a 60 archivos / 591 pruebas y F4-04 a 61 archivos / 605 pruebas el 18 dic 2026:
+Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F3-09; F4-02 actualizó la línea base a 58 archivos / 562 pruebas, F4-01 a 59 archivos / 573 pruebas, F4-05 a 60 archivos / 591 pruebas, F4-04 a 61 archivos / 605 pruebas y F4-06 parte A a 62 archivos / 614 pruebas el 18 dic 2026:
 
 | Comando | Resultado en Linux |
 |---|---|
 | `pnpm check` (`tsc --noEmit`) | Verde |
-| `pnpm test` (`vitest run`) | **61 archivos y 605 pruebas verdes**, duración **43.72 s** (18 dic 2026, cierre F4-04, incluye `server/trpc/reports-f4-04.test.ts` 14/14). Línea base previa F4-05: 60 archivos / 591 pruebas, 43.73 s. |
+| `pnpm test` (`vitest run`) | **62 archivos y 614 pruebas verdes**, duración **50.83 s** (18 dic 2026, F4-06 parte A, incluye `server/modules/f4-06-go-live.test.ts` 9/9). Línea base previa F4-04: 61 archivos / 605 pruebas, 43.72 s. |
 | `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` | 11/11 verdes (1.74 s): P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24. |
 | `pnpm build` (`vite build && esbuild`) | Verde (1926 módulos; Vite 3.70 s; `dist/index.js` 630.2 kB; aviso de chunk >500 kB, no bloqueante). |
 | `pnpm exec vitest run --coverage` | Verde (F3-11, medido con 56 archivos / 545 pruebas): **88.39 % líneas** y **76.2 % ramas** en el conjunto crítico configurado en `vitest.config.ts` (`@vitest/coverage-v8@2.1.9`). |
@@ -176,3 +176,18 @@ F3 — Endurecimiento queda cerrada con la aceptación F3-09. No se cambió lóg
 | P-30 | Verde | `server/modules/auditoria/f3-06.test.ts`: CSV con actor/módulo/valores sin PIN ni hash |
 
 **Deuda fuera de la aceptación automática:** siguen pendientes las comprobaciones manuales en Windows/Electron/navegador real documentadas en `docs/architecture-local.md` §2.1 (foco de ventana, diálogo nativo, corte de energía físico, test print físico, UI de perfil/onboarding/respaldos); F2-07 sigue parcial y F0-02 espera entorno Windows. No se abrió ningún ticket F3-12+. Observación de ejecución: en la primera corrida completa, `server/modules/auditoria/service.test.ts` falló por un falso positivo aleatorio (un UUID generado al azar contenía la subcadena `"1234"`); la repetición completa pasó 57/547 sin cambios de código.
+
+## 11. Configuración del piloto La Recaída Bar (F4-06)
+
+Esta sección documenta la configuración objetivo del piloto sin crear datos de producción. La evidencia automática vive en `server/modules/f4-06-go-live.test.ts` y en las pruebas de aceptación citadas; el procedimiento operativo está en `docs/runbook-piloto.md` y el acta en `docs/piloto-recaida.md` §Acta.
+
+| Elemento | Configuración verificada / objetivo | Evidencia |
+|---|---|---|
+| Perfil `bar` | Existe en `business_profile` y `feature_flags`. El seed de F3-08 crea `bar` con `kitchen.enabled=true` (`is_override=1`, default del perfil `false`) y `bar.enabled=true` (`is_override=0`, default `true`). El perfil activo de instalación nueva sigue siendo `restaurante`; el admin activa `bar` en Settings. El override no cambia por sí solo el perfil activo (`RN-CFG-03`, D-05). | `server/modules/configuracion/profile.test.ts` P-16; re-verificación en `server/modules/f4-06-go-live.test.ts` |
+| Categorías → estaciones | Ejemplo de referencia: **Bebidas** → estación `bar` (barra) y **Alimentos** → estación `kitchen` (cocina). Los productos heredan la estación de su categoría (`stationOverride` la sustituye si existe) y una comanda mixta genera un pedido por estación con su job `order_delta`. Solo es ejemplo de prueba en memoria; no se crean categorías ni productos de producción. | `server/modules/f4-06-go-live.test.ts`; `server/modules/catalogo/f4-02.test.ts` |
+| IVA | `settings.tax.iva_rate=16` (default del schema). Sobre $270.00: IVA 16 % = **$43.20 exacto** (4320 centavos) y total $313.20; la tasa se congela por línea y un cambio posterior a 8 % no altera ventas históricas. | `server/modules/acceptance-f2.test.ts` P-21; re-verificación en `server/modules/f4-06-go-live.test.ts` |
+| Impresoras y test print | Procedimiento manual por impresora en `docs/runbook-piloto.md` §4.1 y `docs/runbook-impresion.md` §5.2: IP fija, TCP:9100, **Settings → 7. Impresoras y ruteo → Probar**, ticket `** TEST DE IMPRESORA **` en menos de 3 s y `PRINTER_OFFLINE` en menos de 3 s si está apagada. La verificación física queda pendiente del operador en el hardware real. | Documentado; sin ejecución de hardware por el agente |
+| Respaldos | `backups.interval_minutes=15`, respaldo periódico **siempre activo** (`RN-BAK-01`/`ESP-CFG-94`, no desactivable) y `backups.close_of_shift=true` por defecto; el scheduler arranca en `server/_core/index.ts` y genera `backups/auto-<timestamp>.db` verificado. `backups.external_path` tiene default `null`: sin ruta externa, los respaldos quedan dentro del equipo en la carpeta local `backups/`. Para el piloto se configura un USB o segundo disco en Settings o se copia el respaldo diario a USB. | `server/modules/respaldos/automatic.test.ts` P-27; re-verificación en `server/modules/f4-06-go-live.test.ts` |
+| Onboarding / personal | El entrenamiento del personal no es técnico: queda pendiente de ejecución y firma del operador en el acta. El runbook cubre turnos, KDS, impresoras, respaldos, arranque y reportes. | `docs/runbook-piloto.md`; `docs/piloto-recaida.md` |
+
+**Pendientes manuales del operador (no verificables por el agente):** test print en cada impresora física, configurar/confirmar `external_path` en el equipo piloto, capacitación del personal y la semana de operación con firma del acta. El detalle está en `docs/piloto-recaida.md` y el checklist manual en `docs/architecture-local.md` §2.1.
