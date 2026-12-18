@@ -1,7 +1,9 @@
 import { requestPos, posSocket } from "@/lib/posSocket";
+import SettingsPage from "./Settings";
+import { createStubSettingsAdapters } from "./Settings/adapters";
 import {
   Banknote, BarChart3, BellRing, Boxes, ChefHat, ChevronRight, ClipboardList, CookingPot,
-  CreditCard, DoorOpen, LayoutDashboard, LogOut, MapPinned, Menu, Minus, MonitorDot, PackagePlus,
+  CreditCard, DoorOpen, LogOut, MapPinned, Menu, Minus, MonitorDot, PackagePlus,
   Plus, Printer, ReceiptText, Search, Settings2, ShoppingBag, Soup, Truck, UsersRound, WalletCards, Wifi, X,
 } from "lucide-react";
 import { FormEvent, useEffect, useMemo, useState } from "react";
@@ -35,13 +37,14 @@ type PosState = {
 };
 type Session = { token: string; employee: Employee };
 type CartItem = { product: Product; qty: number };
-type View = "pos" | "tables" | "kds" | "delivery" | "cash" | "products" | "inventory" | "personal" | "reports" | "admin" | "setup";
+type View = "pos" | "tables" | "kds" | "delivery" | "cash" | "products" | "inventory" | "personal" | "reports" | "settings" | "setup";
 
 const roleLabel: Record<Role, string> = { admin: "Administrador", cashier: "Cajero", waiter: "Mesero", kitchen: "Cocina / Bar", courier: "Repartidor" };
 const paymentLabel: Record<PaymentMethod, string> = { cash: "Efectivo", card: "Tarjeta", transfer: "Transferencia", mixed: "Pago mixto" };
 const statusLabel: Record<OrderStatus, string> = { pending: "Pendiente", preparing: "En preparación", ready: "Listo", delivered: "Entregado", cancelled: "Anulada" };
 const deliveryLabel: Record<Delivery["status"], string> = { received: "Recibido", preparing: "Preparando", ready: "Listo", on_route: "En ruta", delivered: "Entregado", cancelled: "Cancelado" };
 const defaultViewByRole: Record<Role, View> = { admin: "pos", cashier: "pos", waiter: "pos", kitchen: "kds", courier: "delivery" };
+const settingsAdapters = createStubSettingsAdapters();
 
 function money(value: number, currency = "$") {
   return `${currency}${Number(value || 0).toFixed(2)}`;
@@ -81,6 +84,14 @@ function getNextOrderStatus(status: OrderStatus) {
 
 function getNextDeliveryStatus(status: Delivery["status"]) {
   return ({ received: "preparing", preparing: "ready", ready: "on_route", on_route: "delivered" } as Partial<Record<Delivery["status"], Delivery["status"]>>)[status];
+}
+
+function AccessDenied({ onBack }: { onBack: () => void }) {
+  return <section className="panel-card" role="alert">
+    <h2>Acceso restringido</h2>
+    <p>La configuración del negocio sólo está disponible para una sesión con rol de administrador.</p>
+    <button className="primary-button compact" onClick={onBack}>Volver al punto de venta</button>
+  </section>;
 }
 
 function IconButton({ label, onClick, children, active = false }: { label: string; onClick: () => void; children: React.ReactNode; active?: boolean }) {
@@ -220,8 +231,8 @@ export default function Home() {
     { key: "inventory", permission: "inventory", label: "Inventario", icon: <Boxes /> },
     { key: "personal", permission: "personal", label: "Personal", icon: <UsersRound /> },
     { key: "reports", permission: "reports", label: "Reportes", icon: <BarChart3 /> },
-    { key: "admin", permission: "admin", label: "Administración", icon: <LayoutDashboard /> },
-    { key: "setup", permission: "admin", label: "Negocio y servidor", icon: <Settings2 /> },
+    { key: "settings", permission: "admin", label: "Configuración", icon: <Settings2 /> },
+    { key: "setup", permission: "admin", label: "Negocio y servidor", icon: <MonitorDot /> },
   ];
 
   const renderView = () => {
@@ -236,6 +247,11 @@ export default function Home() {
     if (view === "personal") return <PersonalViewEnhanced state={state} notify={notify} />;
     if (view === "reports") return <ReportsView state={state} />;
     if (view === "setup") return <BusinessSetupView state={state} notify={notify} />;
+    if (view === "settings") {
+      // ESP-CFG-113: la vista administrativa sólo se monta con rol admin.
+      if (session.employee.role !== "admin") return <AccessDenied onBack={() => go("pos")} />;
+      return <SettingsPage sections={settingsAdapters} sessionLabel={`${session.employee.name} · Administrador`} onExit={() => go("pos")} />;
+    }
     return <AdminView state={state} />;
   };
 
@@ -243,7 +259,7 @@ export default function Home() {
     <aside className={`side-nav ${menuOpen ? "open" : ""}`}>
       <div className="brand-block"><div className="brand-mark"><Soup size={22} /></div><div><strong>Uastasi</strong><small>POS LOCAL</small></div></div>
       <div className="side-section-label">Operación</div>
-      <nav>{navItems.filter(item => permissions.includes(item.permission) && (!item.feature || state?.settings.features[item.feature])).map(item => <IconButton key={item.key} label={item.label} active={view === item.key} onClick={() => go(item.key)}>{item.icon}</IconButton>)}</nav>
+      <nav>{navItems.filter(item => permissions.includes(item.permission) && (item.key !== "settings" || session.employee.role === "admin") && (!item.feature || state?.settings.features[item.feature])).map(item => <IconButton key={item.key} label={item.label} active={view === item.key} onClick={() => go(item.key)}>{item.icon}</IconButton>)}</nav>
       <div className="server-status"><span className={connected ? "signal on" : "signal"} /><div><b>{connected ? "Servidor local" : "Sin conexión"}</b><small>{connected ? "Sincronización activa" : "Revisa el servidor o la red"}</small></div></div>
       <button className="logout-button" onClick={logout}><LogOut size={17} /> Cerrar sesión</button>
     </aside>
