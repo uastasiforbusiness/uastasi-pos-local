@@ -66,6 +66,21 @@ Usa el instalador Windows y datos de prueba. Registra la versión de Windows y e
 
 **Evidencia automática:** `pnpm desktop:check` pasó en Linux el 18 dic 2026. La comprobación previa del selector de puerto en Linux confirmó que el modo estricto devuelve un error. `server/pos/socketServer.test.ts` comprueba la reconexión a nivel de transporte. Estas pruebas no sustituyen el escritorio ni el navegador reales.
 
+**Vistas por dominio F2-09 — PENDIENTE verificación manual en navegador**
+
+No hay runner de navegador en este repo y la tarea F2-09 no ejecuta `pnpm dev`; el siguiente checklist queda documentado para ejecutarlo con `pnpm build && pnpm start` (o el instalador) sobre datos de prueba. Sustituir «PENDIENTE» por la fecha y el responsable solo al observar el resultado.
+
+1. **Navegación por rol:** inicia sesión con cada rol y revisa la barra lateral. Cajero → Punto de venta, Mesas y Caja; mesero → Punto de venta y Mesas; cocina/bar → Cocina y bar (KDS); repartidor → Delivery (solo asignados); administrador → todas las vistas más Configuración. Con el perfil sin mesas, Mesas desaparece para cajero/mesero; el rol repartidor conserva Delivery.
+2. **POS:** agrega productos al carrito, verifica subtotal/IVA/total en centavos con `formatMoney`, envía una orden de mostrador con pago y otra de mesa/delivery. No debe abrirse ninguna ventana de impresión del navegador; el ticket queda encolado por el servidor.
+3. **Mesas:** abre una mesa libre, transfiere comandas a otra mesa libre, cobra con pago mixto y confirma que las aportaciones suman el total en centavos. Una mesa ocupada no aparece como destino libre.
+4. **KDS:** con cocina/bar verifica que las comandas pendientes aparecen solo en su estación y avanza pendiente → preparación → listo → entregado; los cambios se reflejan sin recargar.
+5. **Delivery:** asigna repartidor, avanza estado, verifica hora prometida/conteo de artículos y cobra en efectivo/tarjeta/mixto. Un repartidor solo ve y actualiza sus pedidos asignados.
+6. **Caja:** abre turno con fondo, registra una entrada y una salida con motivo, cobra una venta, comprueba el esperado del servidor y cierra el turno; el historial de cortes muestra esperado, contado y diferencia en centavos.
+7. **Administración:** Catálogo (categorías, productos, recetas), Inventario (ajuste con motivo), Personal (alta/edición/PIN), Reportes (utilidad aproximada etiquetada) y Configuración. Los cambios se guardan por tRPC y se reflejan en la vista.
+8. **Reconexión/tiempo real:** recarga la página sin pedir PIN mientras el token siga vigente; el cliente pide `state:request` → `state:snapshot` y luego aplica eventos incrementales. No debe existir broadcast `pos:state` ni errores de consola por eventos sin política.
+
+**Evidencia automática F2-09 (18 dic 2026):** `pnpm check` verde; `pnpm build` verde; `pnpm test` 44 archivos / 401 pruebas verdes (21.48 s) con `server/architecture.test.ts` verde dentro de la suite; `grep -rn "window.print" client/` sin resultados; `client/src/pages/Home.tsx` con 162 líneas (<200); matriz de navegación verificada con `allowedViewsForRole` (admin: todas + settings; cashier: pos/tables/cash; waiter: pos/tables; kitchen: kds; courier: delivery). La verificación visual en navegador queda pendiente conforme al checklist anterior.
+
 **Seguimiento F3-10:** evaluar Playwright con Electron para la segunda instancia y Playwright en navegador para la reconexión. Evaluar el diálogo nativo por separado. Mantener la prueba manual en Windows si el runner no puede observarlo.
 
 ## 3. Datos y respaldos

@@ -10,13 +10,13 @@ El servidor local comparte una base SQLite entre la operación, la configuració
 
 | Área | Código activo | Qué falta |
 |---|---|---|
-| POS, comandas, mesas y reparto | `server/pos/store.ts`, `server/pos/socketServer.ts`, `client/src/pages/Home.tsx` | Extraer la lógica del store y separar las vistas. Los módulos `comandas`, `mesas` y `delivery` tienen esqueletos. |
+| POS, comandas, mesas y reparto | `server/pos/store.ts`, `server/pos/socketServer.ts`, `client/src/pages/{Pos,Tables,Kds,Delivery,Cash,Catalog,Inventory,Staff,Reports}/` y `client/src/pages/Home.tsx` (shell) | Completar la migración del store legado a los módulos v2 en la operación server-side; la UI ya está separada por dominio y consume tRPC + snapshot/eventos incrementales. |
 | Catálogo, inventario, ventas, caja y personal | `LocalPosStore`. `shared/money.ts` aporta conversión y redondeo. | Los módulos `catalogo`, `inventario`, `ventas`, `caja` y `personal` aún no tienen servicios operativos propios. |
 | Configuración | `server/modules/configuracion/` administra settings, perfiles, flags, impresoras y rutas. `client/src/pages/Settings/` organiza 15 secciones. | La sección de impresoras tiene conexión tRPC. No todas las secciones del panel tienen un procedimiento propio. |
 | Acceso y auditoría | `server/modules/acceso/service.ts` define la matriz de roles. `server/middlewares/permissions.ts` aplica esa matriz. `server/modules/auditoria/` escribe `audit_log`. | El store conserva controles propios por rol, sesiones en memoria y un historial de auditoría en el blob. |
 | Reportes y respaldos | `LocalPosStore` calcula los reportes operativos y gestiona respaldos manuales. | `reportes` y `respaldos` son esqueletos. |
-| Tiempo real | `server/pos/socketServer.ts` filtra estado por rol. Hay `state:snapshot` y aún se transmite `pos:state`. | El reemplazo del broadcast por eventos incrementales no está completo. |
-| Impresión | `server/modules/impresion/` implementa la cola, el worker, el encoder, las plantillas y el estado de impresoras. | `Home.tsx` aún ofrece el ticket HTML legado con `window.print()`. |
+| Tiempo real | `server/pos/socketServer.ts` emite eventos incrementales por rol y `state:snapshot` bajo demanda; el cliente pide `state:request` y aplica eventos desde el último `seq`. `pos:state` eliminado. | Validar reconexión y eventos incrementales en navegador/LAN real (checklist manual §2.1). |
+| Impresión | `server/modules/impresion/` implementa la cola, el worker, el encoder, las plantillas y el estado de impresoras. | El ticket HTML y `window.print()` fueron eliminados de `Home.tsx`; las vistas delegan la impresión al servidor. Validar impresión física en el piloto Windows. |
 
 ## 3. Persistencia y migración
 
@@ -63,7 +63,7 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 | Riesgo | Estado | Evidencia | Ticket | Commit |
 |---|---|---|---|---|
 | Socket.io auth / CORS / payload 1 MB / headers actor | CERRADO | `grep -rn "origin: true"` → 0; middleware auth en handshake (`server/pos/socketServer.ts:146`); pruebas de `socketSecurity.test.ts` (handshake sin token), `bodyLimits.test.ts` (payload >1 MB → 413), `socketServer.test.ts` (rol por evento) | F2-14, F2-15 | 9e50fab, 9e50fab |
-| Dinero flotante / centavos | MITIGADO | `shared/money.ts` con `toCents`/`fromCents`/`roundHalfUp`; dominio en enteros; tipos legacy en UI/blob pendientes de remover en F2-16: `server/pos/store.ts` Sale.total/subtotal/tax (119-121), `client/src/pages/Home.tsx` PaymentDialogState.total (15), Sale.total/subtotal/tax/cost (25), `server/db/migrations/v2MigrationMapping.ts:127` cast | F2-03, F2-16 | 95899b3 (F2-16 pendiente) |
+| Dinero flotante / centavos | MITIGADO | `shared/money.ts` con `toCents`/`fromCents`/`roundHalfUp`; dominio en enteros; las vistas usan `formatMoney` y los adaptadores de snapshot convierten con `toCents`. Quedan campos decimales legacy en el blob (`server/pos/store.ts` Sale.total/subtotal/tax) y el cast de migración (`server/db/migrations/v2MigrationMapping.ts:127`), pendientes de F2-16 | F2-03, F2-16 | 95899b3 (F2-16 pendiente) |
 | Lastre de plantilla Manus | CERRADO | `grep __manus__` / `template.json` sin imports en código; eliminado del lockfile | F0-01 | b56dea6 |
 | Autorización por evento en socket | CERRADO | `SOCKET_EVENT_POLICY` en `server/pos/socketServer.ts:26` con roles por evento; `authorizeSocketEvent` valida rol, niega evento sin política y audita; pruebas `socketServer.test.ts` (kitchen denegado cash:open/product:save, cashier permitido order:create, headers forjados ignorados) | F2-15 | 9e50fab |
 | Cobertura de módulos críticos (pagos/stock/permisos) | ABIERTO | `vitest run --coverage` no ejecuta (falta `@vitest/coverage-v8`) | F3-11 | pendiente |
