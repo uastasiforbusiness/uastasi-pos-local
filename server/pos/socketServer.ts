@@ -340,6 +340,34 @@ function dispatchRealtimeEvent(io: Server, store: LocalPosStore, event: Realtime
 }
 
 /**
+ * Publica un evento de dominio ya construido por un servicio (p. ej. el job de
+ * respaldos automáticos): valida política, escribe outbox y despacha por rol.
+ */
+export function publishServerEvent(
+  io: Server,
+  store: LocalPosStore,
+  type: string,
+  payload: Record<string, unknown>,
+): RealtimeEvent | null {
+  const event = buildRealtimeEvent(type, payload);
+  if (!event) return null;
+  try {
+    const commandId =
+      typeof payload.commandId === "string" && payload.commandId.trim()
+        ? payload.commandId.trim()
+        : null;
+    recordOutboxEvent(store.getDatabaseClient().connection, event, {
+      commandId,
+      createdAt: typeof payload.timestamp === "string" ? payload.timestamp : undefined,
+    });
+  } catch {
+    // Un fallo del outbox no debe tumbar el job; el evento se entrega igual.
+  }
+  dispatchRealtimeEvent(io, store, event);
+  return event;
+}
+
+/**
  * Construye el sobre canónico `{ eventId, commandId, deviceId, actor,
  * timestamp, seq, ...fields }`, valida la política de visibilidad y despacha
  * por rol. Un evento sin política se deniega y se audita.

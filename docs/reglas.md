@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.9 — Final |
+| **Versión** | 1.10 — Final |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -302,9 +302,9 @@ El DDL completo y los contratos de eventos/tRPC están en `docs/esquema-v2.md`.
 
 | ID | Regla |
 |---|---|
-| RN-BAK-01 | Respaldo automático al cierre de turno y cada 15 min durante operación (`wal_checkpoint(TRUNCATE)` + copia), más respaldo manual desde Administración (ya existe ✅). |
-| RN-BAK-02 | Copia diaria a medio externo (USB/segundo disco). El respaldo vive fuera de la carpeta de instalación. |
-| RN-BAK-03 | Restaurar un respaldo **invalida todas las sesiones y sockets activos** y fuerza reautenticación (ya existe ✅). |
+| RN-BAK-01 | Respaldo automático al cierre de turno y cada 15 min durante operación (`wal_checkpoint(TRUNCATE)` + copia a `backups/auto-<timestamp>.db`), más respaldo manual desde Administración ✅. El intervalo es `settings.backups.interval_minutes` (default 15) y no es desactivable; al cerrar turno se crean `pre-close-<shift_id>.db` y `post-close-<shift_id>.db` si `backups.close_of_shift` está activo. El job arranca con el servidor, ejecuta pendientes al inicio y reintenta con backoff; emite `backup:completed` y audita en `audit_log`. |
+| RN-BAK-02 | Copia diaria a medio externo (USB/segundo disco) en `settings.backups.external_path`; el respaldo local vive fuera de la DB activa (`backups/` junto a la base) y la copia externa se hace de forma atómica y verificada. Si el destino falla o la última copia supera 24 h, health reporta advertencia (`BACKUP_EXTERNAL_FAILED` / `BACKUP_EXTERNAL_STALE`) y el job reintenta. |
+| RN-BAK-03 | Restaurar un respaldo es atómico: preserva la base actual como `<db>.bak` antes del swap, **invalida todas las sesiones y sockets activos**, emite `auth:expired reason='backup_restore'` y `restore:completed`, y fuerza reautenticación ✅. Ante fallo revierte desde `.bak` y responde `BACKUP_RESTORE_FAILED` sin perder datos. |
 | RN-BAK-04 | Antes de toda migración de esquema se crea respaldo automático verificado. |
 
 ### 5.5 Códigos de error canónicos
@@ -581,6 +581,7 @@ Todo evento lleva `eventId`, `commandId`, `deviceId`, `actor`, `timestamp` y nú
 | `employees:updated` | Server | Caja, Admin | `employeeId`, `action` |
 | `onboarding:statusChanged` | Server | Admin | `checklist`, `commandId` |
 | `backup:completed` | Server | Admin | `fileId`, `size`, `durationMs` |
+| `restore:completed` | Server | Admin | `fileId`, `invalidatedSessions`, `size` |
 | `audit:fraudAlert` | Server | Admin | `alertId`, `type`, `severity` |
 | `auth:expired` | Server | Estación afectada / todas | `reason` (`idle` / `logout` / `backup_restore`) |
 | `state:snapshot` | Server (bajo demanda) | Estación reconectada | estado filtrado por rol |
@@ -738,7 +739,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.7 | 18 dic 2026 | F3-01: `RN-SES-02/03` implementadas (idle por rol, job de expiración, `auth:expired reason='idle'` sin cerrar fichaje, persistencia en `sessions`); columna aditiva `sessions.revoked_reason` (`idle`/`logout`/`backup_restore`/`expired`); cierre de turno revoca sesiones del titular y cierra su fichaje; defaults incluyen Repartidor 10 min |
 | 1.8 | 18 dic 2026 | F3-02: `RN-KDS-06` implementada: `kds_acks` persiste watermark por pantalla, `kds:ack { screenId, lastSeq }` idempotente/no-op si retrocede, `event_outbox` almacena eventos con `seq` global y `state:request { lastSeq?, screenId? }` entrega snapshot + replay `seq > lastSeq` (nunca `seq ≤ ack`, filtrado por rol/estación); `orders.status_seq` marca cambios de estado; cliente deduplica por `seq` |
 | 1.9 | 18 dic 2026 | F3-03: `RN-KDS-08` implementada: presencia KDS por heartbeat/ack en `kds_acks.updated_at` y sockets activos, `kds:heartbeat`, umbral `kds.offline_threshold_seconds` (default 90 s), fallback `order_delta` idempotente con aviso `kds:fallback_activated` a Caja/Admin, auditoría `kds:fallback_activated` con `station_id` y comportamiento `missing_printer` documentado |
+| 1.10 | 18 dic 2026 | F3-04: `RN-BAK-01/02/03` completadas: job automático cada `backups.interval_minutes` (default 15 min) con `wal_checkpoint(TRUNCATE)` + copia verificada `auto-<timestamp>.db`, reintentos con backoff y ejecución de pendiente al arrancar; respaldos `pre-close`/`post-close` al cierre de turno; copia diaria atómica a `external_path` con advertencia/reintento; health reporta DB, cola de impresión, última migración v2, respaldos local/auto/externo >24 h como advertencia; `restore:completed` y preservación `.bak` antes del swap |
 
 ---
 
-*Fin del documento v1.8. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.10. Toda modificación se versiona aquí antes de tocarse el código.*

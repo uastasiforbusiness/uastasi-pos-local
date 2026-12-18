@@ -64,6 +64,7 @@ export const REALTIME_EVENT_POLICY: Readonly<Record<string, readonly Role[]>> = 
   "employees:updated": ["admin", "cashier"],
   "onboarding:statusChanged": ["admin"],
   "backup:completed": ["admin"],
+  "restore:completed": ["admin"],
   "audit:fraudAlert": ["admin"],
   "auth:expired": ALL_ROLES,
   "state:snapshot": ALL_ROLES,

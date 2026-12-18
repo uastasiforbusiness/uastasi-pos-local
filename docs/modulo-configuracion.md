@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.4 — Aprobado |
+| **Versión** | 1.5 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
-| **Documento padre** | `docs/reglas.md` v1.7 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
+| **Documento padre** | `docs/reglas.md` v1.10 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
 | **Documentos relacionados** | `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
@@ -980,7 +980,7 @@ La migración se ejecuta en la **Fase F2** de la hoja de ruta del Documento Maes
 
 ### 8.14 Sección 14 — Red y servidor
 
-**Estado en el repo:** 🟡 Parcial (IP visible en Electron y en `server` del estado)
+**Estado en el repo:** 🟢 Implementado en servidor (panel UI de la sección queda para F4-05): `system.health` / `network.health` reportan DB, cola de impresión, última migración v2, respaldos local/auto/externo y advertencias.
 
 **Propósito:** mostrar estado del servidor, estaciones conectadas y health check.
 
@@ -1006,7 +1006,7 @@ La migración se ejecuta en la **Fase F2** de la hoja de ruta del Documento Maes
 
 ### 8.15 Sección 15 — Respaldos
 
-**Estado en el repo:** 🟡 Parcial (manual vía `backup:create`/`backup:restore`; invalida sesiones al restaurar ✅)
+**Estado en el repo:** 🟢 Backend implementado (F2-06 + F3-04): respaldo manual/restore atómico, job automático cada `backups.interval_minutes` (default 15 min), respaldos pre/post cierre de turno, copia diaria externa con reintentos y health con advertencias; la UI de la sección queda para F4-05.
 
 **Propósito:** configurar respaldos automáticos, ejecutar respaldo manual y restaurar.
 
@@ -1029,7 +1029,8 @@ La migración se ejecuta en la **Fase F2** de la hoja de ruta del Documento Maes
 **Criterios de aceptación (`P-19`, `P-27`):**
 
 - Restore desde la UI → todas las sesiones invalidadas, relogin global forzado (`P-19`).
-- Respaldo automático cada 15 min → archivo nuevo cada 15 min en `backups/` (`P-27`).
+- Respaldo automático cada 15 min → archivo nuevo cada 15 min en `backups/auto-<timestamp>.db` (`P-27`).
+- Health reporta advertencia si el respaldo local, el automático o la copia externa superan 24 h o si falla la copia externa (`BACKUP_EXTERNAL_FAILED`).
 
 ---
 

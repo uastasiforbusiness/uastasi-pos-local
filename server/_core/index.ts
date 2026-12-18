@@ -8,7 +8,9 @@ import { appRouter } from "../routers";
 import { createSessionContext, type SessionActorResolver } from "./trpc";
 import { serveStatic } from "./static";
 import { LocalPosStore } from "../pos/store";
-import { registerPosSocket } from "../pos/socketServer";
+import { publishServerEvent, registerPosSocket } from "../pos/socketServer";
+import { RespaldosEvents, RespaldosEventEmitter } from "../modules/respaldos/events";
+import { startAutomaticBackupScheduler } from "../modules/respaldos/service";
 import { createPinLoginHandler } from "../pos/authHttp";
 import {
   assertSocketCorsConfig,
@@ -75,6 +77,18 @@ export async function startServer() {
   assertSocketCorsConfig(socketCors, nodeEnv);
   const io = new SocketIOServer(server, { cors: socketCors });
   registerPosSocket(io, posStore, { allowedOrigins, nodeEnv });
+  // F3-04: job de respaldos automáticos cada `backups.interval_minutes` (15 min)
+  // + copia externa diaria. Emite `backup:completed` a Admin vía Tiempo Real.
+  const backupScheduler = startAutomaticBackupScheduler(posStore.getDatabaseClient(), {
+    events: new RespaldosEventEmitter(event => {
+      if (event.type === RespaldosEvents.BackupCompleted) {
+        publishServerEvent(io, posStore, event.type, event.payload as unknown as Record<string, unknown>);
+      } else if (event.type === RespaldosEvents.RestoreCompleted) {
+        publishServerEvent(io, posStore, event.type, event.payload as unknown as Record<string, unknown>);
+      }
+    }),
+  });
+  server.once("close", () => backupScheduler.stop());
   // Límite acotado de cuerpo HTTP (1 MB) y login por PIN vía HTTP para obtener el token de Socket.io.
   registerBodyParsers(app);
   app.post("/api/auth/login", createPinLoginHandler(posStore));

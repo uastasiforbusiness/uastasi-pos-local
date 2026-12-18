@@ -1,6 +1,6 @@
 # Eventos de dominio y contratos Socket.io
 
-**Versión:** 1.1 · **Fecha:** 18 dic 2026
+**Versión:** 1.2 · **Fecha:** 18 dic 2026
 
 **Fuentes normativas:** `docs/reglas.md` §8 (contratos de eventos), §6.14 (tiempo real), §7 (permisos); `docs/esquema-v2.md` §4 (contratos Socket.io); `docs/contratos-modulos.md` (dependencias entre módulos).
 
@@ -37,6 +37,7 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 | `employees:updated` | Personal | `EventEnvelope & { employeeId, action: create \| update \| deactivate }` | Personal, Caja, Admin | `cashier`, `admin` |
 | `onboarding:statusChanged` | Configuración | `EventEnvelope & { checklist }` | Configuración, Admin | `admin` |
 | `backup:completed` | Respaldos | `EventEnvelope & { fileId, size, durationMs }` | Respaldos, Admin | `admin` |
+| `restore:completed` | Respaldos | `EventEnvelope & { fileId, invalidatedSessions, size }` | Respaldos, Admin | `admin` |
 | `audit:fraudAlert` | Auditoría | `EventEnvelope & { alertId, type, severity: low \| medium \| high \| critical }` | Auditoría, Admin | `admin` |
 | `auth:expired` | Acceso | `{ reason: idle \| logout \| backup_restore, message? }` (sin sobre) | Acceso, estación afectada | Todas (restore = todas las estaciones) |
 | `state:snapshot` | Tiempo Real | `{ generatedAt, seq, ...estadoFiltradoPorRol }` | Tiempo Real, estación que lo solicita | Rol de la estación que lo pide |
@@ -54,7 +55,8 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 - `featureFlags:updated` y `profile:changed` son globales de estación: no llevan datos de ventas ni de empleados.
 - `tables:updated` publica la acción ya confirmada; el estado `free`/`occupied` sigue siendo derivado de Comandas (`RN-MES-01`).
 - `employees:updated` nunca incluye `pin_hash` ni PIN (`RN-PER-03`, RN-AUD-06).
-- `backup:completed.fileId` es el nombre del archivo `.db`; `size` en bytes y `durationMs` de la creación.
+- `backup:completed.fileId` es el nombre del archivo `.db`; `size` en bytes y `durationMs` de la creación. El job automático usa `auto-<timestamp>.db` y audita `kind='auto'`; el cierre de turno usa `pre-close-<shift_id>.db` / `post-close-<shift_id>.db`.
+- `restore:completed` confirma la restauración atómica: `fileId` restaurado, `invalidatedSessions` revocadas (`RN-BAK-03`) y `size` de la base restaurada. La base anterior queda preservada como `<db>.bak`.
 - `audit:fraudAlert` es una señal agregada para Admin; no reemplaza la entrada append-only de `audit_log`.
 - `auth:expired` no lleva sobre porque invalida la sesión: `idle` (timeout), `logout` o `backup_restore` (restauración invalida todas).
 

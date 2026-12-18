@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { CASH_MOVEMENT_TYPES } from "../../../shared/types";
 import * as cajaService from "../../modules/caja/service";
+import * as respaldosService from "../../modules/respaldos/service";
 import { roleMutation, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
 
@@ -57,17 +58,42 @@ export const cashRouter = router({
     ),
   ),
 
-  close: roleMutation(CASH_ROLES, closeSchema, ({ ctx, input }) =>
-    runMutation(
+  close: roleMutation(CASH_ROLES, closeSchema, ({ ctx, input }) => {
+    const context = mutationContext(ctx, input.commandId);
+    // F3-04: respaldo pre-cierre (estado previo al corte) fuera de la transacción.
+    const openShift = cajaService.getOpenShift(ctx.db.connection);
+    if (openShift && ctx.db.path !== ":memory:") {
+      try {
+        respaldosService.createPreCloseBackup(ctx.db, context, openShift.id);
+      } catch (error) {
+        console.error(
+          "[backup-close] No fue posible crear el respaldo pre-cierre:",
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+    const result = runMutation(
       ctx,
       input,
       { module: "caja", entity: "shift", entityId: input.commandId },
       tx =>
-        cajaService.closeShift(tx, mutationContext(ctx, input.commandId), {
+        cajaService.closeShift(tx, context, {
           countedCashCents: input.countedCashCents,
         }),
-    ),
-  ),
+    );
+    // F3-04: respaldo post-cierre con el turno ya confirmado.
+    if (ctx.db.path !== ":memory:") {
+      try {
+        respaldosService.createPostCloseBackup(ctx.db, context, result.shift.id);
+      } catch (error) {
+        console.error(
+          "[backup-close] No fue posible crear el respaldo post-cierre:",
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
+    return result;
+  }),
 
   addMovement: roleMutation(CASH_ROLES, movementSchema, ({ ctx, input }) =>
     runMutation(

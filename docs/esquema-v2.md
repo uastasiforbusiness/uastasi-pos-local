@@ -4,9 +4,9 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/esquema-v2.md` |
-| **Versión** | 1.3 — Aprobado para F2/F3 |
+| **Versión** | 1.4 — Aprobado para F2/F3 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.9 (§5, §8, §0.1) |
+| **Documento padre** | `docs/reglas.md` v1.10 (§5, §8, §0.1) |
 | **Documentos relacionados** | `docs/modulo-configuracion.md` v1.2 · `docs/modulo-impresion.md` |
 
 ---
@@ -601,6 +601,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 | `employees:updated` | `{ eventId, commandId, deviceId, actor, timestamp, seq, employeeId, action }` | Caja, admin |
 | `onboarding:statusChanged` | `{ eventId, commandId, deviceId, actor, timestamp, seq, checklist }` | Admin |
 | `backup:completed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, fileId, size, durationMs }` | Admin |
+| `restore:completed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, fileId, invalidatedSessions, size }` | Admin |
 | `audit:fraudAlert` | `{ eventId, commandId, deviceId, actor, timestamp, seq, alertId, type, severity }` | Admin |
 | `auth:expired` | `{ reason: 'idle' \| 'logout' \| 'backup_restore', message? }` | Estación afectada / todas |
 | `state:snapshot` | `{ generatedAt, seq, ...estadoFiltradoPorRol }` | Estación autenticada que lo solicita (reconexión) |

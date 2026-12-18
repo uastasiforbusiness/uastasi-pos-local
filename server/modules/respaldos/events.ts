@@ -10,6 +10,7 @@ import type { EventEnvelope } from "../../../shared/types";
 
 export const RespaldosEvents = {
   BackupCompleted: "backup:completed",
+  RestoreCompleted: "restore:completed",
 } as const;
 
 export type BackupCompletedPayload = EventEnvelope & {
@@ -19,10 +20,24 @@ export type BackupCompletedPayload = EventEnvelope & {
   durationMs: number;
 };
 
-export type RespaldosEvent = {
-  type: typeof RespaldosEvents.BackupCompleted;
-  payload: BackupCompletedPayload;
+export type RestoreCompletedPayload = EventEnvelope & {
+  /** Nombre del archivo `.db` restaurado. */
+  fileId: string;
+  /** Sesiones revocadas por la restauración (RN-BAK-03). */
+  invalidatedSessions: number;
+  /** Tamaño de la base restaurada en bytes. */
+  size: number;
 };
+
+export type RespaldosEvent =
+  | {
+      type: typeof RespaldosEvents.BackupCompleted;
+      payload: BackupCompletedPayload;
+    }
+  | {
+      type: typeof RespaldosEvents.RestoreCompleted;
+      payload: RestoreCompletedPayload;
+    };
 
 export type RespaldosEventListener = (event: RespaldosEvent) => void;
 
@@ -32,5 +47,9 @@ export class RespaldosEventEmitter {
 
   backupCompleted(payload: BackupCompletedPayload): void {
     this.listener?.({ type: RespaldosEvents.BackupCompleted, payload });
+  }
+
+  restoreCompleted(payload: RestoreCompletedPayload): void {
+    this.listener?.({ type: RespaldosEvents.RestoreCompleted, payload });
   }
 }

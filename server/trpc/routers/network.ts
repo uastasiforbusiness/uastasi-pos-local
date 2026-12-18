@@ -51,6 +51,8 @@ export const networkRouter = router({
       db: health.db,
       printQueue: health.printQueue,
       backups: health.backups,
+      migration: health.migration,
+      warnings: health.warnings,
     };
   }),
 });

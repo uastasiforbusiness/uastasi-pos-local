@@ -34,6 +34,7 @@ export const POS_INCREMENTAL_EVENTS = [
   "employees:updated",
   "onboarding:statusChanged",
   "backup:completed",
+  "restore:completed",
   "audit:fraudAlert",
 ] as const;
 

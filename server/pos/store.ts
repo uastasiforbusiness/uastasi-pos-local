@@ -32,6 +32,7 @@ import { PrintEvents, type PrintEvent } from "../modules/impresion/events";
 import { PrintJobsRepo } from "../modules/impresion/repo";
 import { createPrintService, createSqlitePrinterRegistry, type EnqueueJobInput, type PrintService } from "../modules/impresion/service";
 import { render, type ExpoTicketData } from "../modules/impresion/templates";
+import { createPostCloseBackup, createPreCloseBackup } from "../modules/respaldos/service";
 import type { DocumentType, PrintDoc, PrinterStation } from "../modules/impresion/types";
 
 export type Role = "admin" | "cashier" | "waiter" | "kitchen" | "courier";
@@ -1426,6 +1427,26 @@ export class LocalPosStore {
     const closesForeignShift = !isOwner;
     const counted = Number(countedCash);
     if (!Number.isFinite(counted) || counted < 0) throw new Error("Ingresa el efectivo contado.");
+    // F3-04: respaldo pre-cierre antes de mutar/persistir el cierre del turno.
+    const closeBackupContext = {
+      actorId: actor.id,
+      actorName: actor.name,
+      updatedAt: now(),
+      commandId: randomUUID(),
+      deviceId: "caja",
+      ip: null,
+    };
+    const shouldBackupClose = this.client && this.client.path !== ":memory:";
+    if (shouldBackupClose) {
+      try {
+        createPreCloseBackup(this.getDatabaseClient(), closeBackupContext, shift.id);
+      } catch (error) {
+        console.error(
+          "[backup-close] No fue posible crear el respaldo pre-cierre:",
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
     shift.closedAt = now();
     // Solo cuentan las ventas cobradas dentro de la ventana del turno; las ventas fuera de turno
     // quedan fuera del efectivo esperado y se revelan como diferencia explicable en el corte.
@@ -1470,6 +1491,20 @@ export class LocalPosStore {
       );
     }
     this.persist();
+    if (shouldBackupClose) {
+      try {
+        createPostCloseBackup(
+          this.getDatabaseClient(),
+          { ...closeBackupContext, updatedAt: now() },
+          shift.id,
+        );
+      } catch (error) {
+        console.error(
+          "[backup-close] No fue posible crear el respaldo post-cierre:",
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }
     return { shift, expectedCents };
   }
 

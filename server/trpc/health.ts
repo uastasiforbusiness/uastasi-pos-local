@@ -1,16 +1,22 @@
 /**
- * Estado de salud real del proceso (F2-10, `system.health` y `network.health`).
+ * Estado de salud real del proceso (F2-10 / F3-04, `system.health` y `network.health`).
  *
  * - DB ping con latencia (`SELECT 1`).
  * - Profundidad de la cola de impresión por estado (`print_jobs` vía runtime).
- * - Antigüedad del último respaldo (`backups/` vía servicio Respaldos).
+ * - Antigüedad del último respaldo local/automático y de la copia externa
+ *   (servicio Respaldos); >24 h o fallo externo se reportan como advertencia.
+ * - Última migración v2 completada (`settings.migration.v2_completed_at`).
  * - Conteo de sockets conectados (gateway Tiempo Real).
  * - Bandera de divergencia de migración v1→v2.
  */
 
 import type { PosDbClient } from "../db/client";
 import { getMigrationHealth, type MigrationHealth } from "../db/migrations/v2Migration";
-import { listBackups } from "../modules/respaldos/service";
+import { getSetting } from "../modules/configuracion/service";
+import {
+  getBackupHealth,
+  type BackupHealthReport,
+} from "../modules/respaldos/service";
 import { getConnectedSocketCount } from "../modules/tiempo-real/service";
 import { getPrintRuntime } from "./printRuntime";
 
@@ -30,11 +36,17 @@ export type PrintQueueHealth = {
   done: number;
 };
 
-export type BackupHealth = {
-  count: number;
-  lastBackupAt: string | null;
-  ageMinutes: number | null;
-  stale: boolean;
+export type BackupHealth = BackupHealthReport;
+
+export type HealthWarning = {
+  code: string;
+  message: string;
+  severity: "warning";
+};
+
+export type MigrationHealthReport = MigrationHealth & {
+  /** `settings.migration.v2_completed_at` (última migración v2 completada). */
+  completedAt: string | null;
 };
 
 export type SystemHealth = {
@@ -44,10 +56,9 @@ export type SystemHealth = {
   printQueue: PrintQueueHealth;
   backups: BackupHealth;
   sockets: { connected: number };
-  migration: MigrationHealth;
+  migration: MigrationHealthReport;
+  warnings: HealthWarning[];
 };
-
-const BACKUP_STALE_MINUTES = 24 * 60;
 
 function dbHealth(client: PosDbClient): DbHealth {
   const startedAt = performance.now();
@@ -108,36 +119,81 @@ function printQueueHealth(client: PosDbClient): PrintQueueHealth {
   return counts;
 }
 
-function backupHealth(client: PosDbClient, nowMs: number): BackupHealth {
+function migrationCompletedAt(client: PosDbClient): string | null {
   try {
-    const backups = listBackups(client);
-    const lastBackupAt = backups[0]?.createdAt ?? null;
-    const lastMs = lastBackupAt ? Date.parse(lastBackupAt) : Number.NaN;
-    const ageMinutes = Number.isNaN(lastMs)
-      ? null
-      : Math.max(0, Math.round(((nowMs - lastMs) / 60_000) * 100) / 100);
-    return {
-      count: backups.length,
-      lastBackupAt,
-      ageMinutes,
-      stale: ageMinutes === null || ageMinutes > BACKUP_STALE_MINUTES,
-    };
+    const value = getSetting(client.connection, "migration.v2_completed_at")?.value;
+    return typeof value === "string" && value.trim() ? value : null;
   } catch {
-    return { count: 0, lastBackupAt: null, ageMinutes: null, stale: true };
+    return null;
   }
+}
+
+function buildWarnings(
+  backups: BackupHealth,
+  printQueue: PrintQueueHealth,
+): HealthWarning[] {
+  const warnings: HealthWarning[] = [];
+  if (backups.stale) {
+    warnings.push({
+      code: "BACKUP_STALE",
+      message: backups.lastBackupAt
+        ? "El último respaldo local tiene más de 24 h."
+        : "No hay respaldos locales registrados.",
+      severity: "warning",
+    });
+  }
+  if (!backups.external.configured) {
+    warnings.push({
+      code: "BACKUP_EXTERNAL_NOT_CONFIGURED",
+      message: "No hay destino externo configurado para la copia diaria.",
+      severity: "warning",
+    });
+  } else {
+    if (backups.external.lastError) {
+      warnings.push({
+        code: "BACKUP_EXTERNAL_FAILED",
+        message: `La última copia externa falló: ${backups.external.lastError}`,
+        severity: "warning",
+      });
+    }
+    if (backups.external.stale) {
+      warnings.push({
+        code: "BACKUP_EXTERNAL_STALE",
+        message: backups.external.lastBackupAt
+          ? "La última copia externa tiene más de 24 h."
+          : "No hay copia externa registrada en el destino configurado.",
+        severity: "warning",
+      });
+    }
+  }
+  if (printQueue.deadLetter > 0) {
+    warnings.push({
+      code: "PRINT_QUEUE_DEAD_LETTER",
+      message: `La cola de impresión tiene ${printQueue.deadLetter} trabajo(s) en dead_letter.`,
+      severity: "warning",
+    });
+  }
+  return warnings;
 }
 
 export function collectSystemHealth(client: PosDbClient): SystemHealth {
   const nowMs = Date.now();
   const db = dbHealth(client);
-  const migration = getMigrationHealth();
+  const baseMigration = getMigrationHealth();
+  const migration: MigrationHealthReport = {
+    ...baseMigration,
+    completedAt: migrationCompletedAt(client),
+  };
+  const printQueue = printQueueHealth(client);
+  const backups = getBackupHealth(client, nowMs);
   return {
     ok: db.ok && !migration.diverged,
     timestamp: new Date(nowMs).toISOString(),
     db,
-    printQueue: printQueueHealth(client),
-    backups: backupHealth(client, nowMs),
+    printQueue,
+    backups,
     sockets: { connected: getConnectedSocketCount() },
     migration,
+    warnings: buildWarnings(backups, printQueue),
   };
 }
