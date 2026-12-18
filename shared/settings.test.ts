@@ -15,13 +15,14 @@ import {
   SETTINGS_CATEGORIES,
   SETTINGS_SCHEMAS,
   SettingsCategorySchema,
+  HttpsSettingsSchema,
   TaxSettingsSchema,
   parseSettings,
   settingsKey,
 } from "./settings";
 
 describe("catálogo de categorías", () => {
-  it("expone las doce categorías en el orden canónico", () => {
+  it("expone las trece categorías en el orden canónico", () => {
     expect([...SETTINGS_CATEGORIES]).toEqual([
       "business",
       "tax",
@@ -35,10 +36,12 @@ describe("catálogo de categorías", () => {
       "migration",
       "print",
       "kds",
+      "https",
     ]);
     expect(SettingsCategorySchema.parse("tax")).toBe("tax");
     expect(SettingsCategorySchema.parse("migration")).toBe("migration");
     expect(SettingsCategorySchema.parse("print")).toBe("print");
+    expect(SettingsCategorySchema.parse("https")).toBe("https");
     expect(() => SettingsCategorySchema.parse("unknown")).toThrow();
   });
 
@@ -69,6 +72,22 @@ describe("MigrationSettingsSchema", () => {
         .v2_completed_at,
     ).toBe("2026-12-17T10:00:00.000Z");
     expect(() => MigrationSettingsSchema.parse({ v2_completed_at: "17/12/2026" })).toThrow();
+  });
+});
+
+describe("HttpsSettingsSchema (F3-07)", () => {
+  it("inicia deshabilitado y usa el puerto local 3443", () => {
+    expect(HttpsSettingsSchema.parse({})).toEqual({ enabled: false, port: 3443 });
+    expect(HttpsSettingsSchema.parse({ enabled: true, port: 8443 })).toEqual({
+      enabled: true,
+      port: 8443,
+    });
+  });
+
+  it("valida el rango de puerto y el booleano", () => {
+    expect(() => HttpsSettingsSchema.parse({ port: 0 })).toThrow();
+    expect(() => HttpsSettingsSchema.parse({ port: 70000 })).toThrow();
+    expect(() => HttpsSettingsSchema.parse({ enabled: "true" })).toThrow();
   });
 });
 

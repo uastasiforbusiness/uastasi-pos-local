@@ -36,7 +36,7 @@ export const SETTINGS_DDL = `
 CREATE TABLE IF NOT EXISTS settings (
   key          TEXT PRIMARY KEY,
   value        TEXT NOT NULL,
-  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds')),
+  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds','https')),
   updated_by   TEXT NOT NULL,
   updated_at   TEXT NOT NULL
 )`;

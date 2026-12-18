@@ -81,6 +81,8 @@ export type ResolveSocketOriginsOptions = {
   /** IP/host configurados del servidor (p. ej. `settings.lanAddress`) o `POS_SERVER_HOST`. */
   extraOrigins?: Array<string | null | undefined>;
   includeLocalNetwork?: boolean;
+  /** Esquemas permitidos para los orígenes de red local; default `["http"]`. */
+  localNetworkSchemes?: Array<"http" | "https">;
 };
 
 /**
@@ -100,10 +102,11 @@ export function resolveSocketAllowedOrigins(options: ResolveSocketOriginsOptions
   }
   entries.push(...configured);
   if (options.includeLocalNetwork !== false) {
+    const schemes = options.localNetworkSchemes ?? ["http"];
     for (const addresses of Object.values(os.networkInterfaces())) {
       for (const address of addresses ?? []) {
         if (address.family === "IPv4" && !address.internal) {
-          entries.push(`http://${address.address}:*`);
+          for (const scheme of schemes) entries.push(`${scheme}://${address.address}:*`);
         }
       }
     }

@@ -29,12 +29,12 @@ export class ConfiguracionRepo {
 
   ensureSchema(): void {
     for (const statement of CONFIGURACION_DDL) this.db.exec(statement);
-    // Migración aditiva del CHECK de categorías para bases v2 previas a F3-03:
-    // agrega `kds` conservando todos los settings existentes.
+    // Migración aditiva del CHECK de categorías para bases v2 previas:
+    // agrega `kds` (F3-03) y `https` (F3-07) conservando todos los settings existentes.
     const table = this.db
       .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
       .get() as { sql?: string } | undefined;
-    if (table?.sql && !table.sql.includes("'kds'")) {
+    if (table?.sql && !table.sql.includes("'https'")) {
       this.db.exec("ALTER TABLE settings RENAME TO settings_legacy_v1");
       this.db.exec(SETTINGS_DDL);
       this.db.exec(

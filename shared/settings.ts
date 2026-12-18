@@ -161,6 +161,13 @@ export const KdsSettingsSchema = z.object({
   offline_threshold_seconds: z.number().int().min(0).max(3600).default(90),
 });
 
+// --- Categoría `https` (F3-07, opcional) ------------------------------------
+export const HttpsSettingsSchema = z.object({
+  /** HTTPS local opcional con certificado autofirmado (default false: HTTP LAN). */
+  enabled: z.boolean().default(false),
+  port: z.number().int().min(1).max(65535).default(3443),
+});
+
 // --- Catálogo de categorías -------------------------------------------------
 
 export const SETTINGS_CATEGORIES = [
@@ -176,6 +183,7 @@ export const SETTINGS_CATEGORIES = [
   "migration",
   "print",
   "kds",
+  "https",
 ] as const;
 
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
@@ -194,6 +202,7 @@ export const SETTINGS_SCHEMAS = {
   migration: MigrationSettingsSchema,
   print: PrintSettingsSchema,
   kds: KdsSettingsSchema,
+  https: HttpsSettingsSchema,
 } as const;
 
 export type BusinessSettings = z.infer<typeof BusinessSettingsSchema>;
@@ -208,6 +217,7 @@ export type OnboardingSettings = z.infer<typeof OnboardingSettingsSchema>;
 export type MigrationSettings = z.infer<typeof MigrationSettingsSchema>;
 export type PrintSettings = z.infer<typeof PrintSettingsSchema>;
 export type KdsSettings = z.infer<typeof KdsSettingsSchema>;
+export type HttpsSettings = z.infer<typeof HttpsSettingsSchema>;
 
 export type SettingsByCategory = {
   business: BusinessSettings;
@@ -222,6 +232,7 @@ export type SettingsByCategory = {
   migration: MigrationSettings;
   print: PrintSettings;
   kds: KdsSettings;
+  https: HttpsSettings;
 };
 
 /** Defaults semilla de docs/esquema-v2.md §2 y docs/modulo-configuracion.md §8. */
@@ -238,6 +249,7 @@ export const DEFAULT_SETTINGS: SettingsByCategory = {
   migration: MigrationSettingsSchema.parse({}),
   print: PrintSettingsSchema.parse({}),
   kds: KdsSettingsSchema.parse({}),
+  https: HttpsSettingsSchema.parse({}),
 };
 
 /** Clave completa de la tabla `settings` (`category.field`). */
