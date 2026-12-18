@@ -7,6 +7,7 @@
  */
 
 import {
+  AccessError,
   assertPermission,
   checkPermission,
   type Actor,
@@ -47,4 +48,23 @@ export function roleCan(
   options: { managerOverride?: boolean } = {},
 ): boolean {
   return checkPermission(role, permission, options).allowed;
+}
+
+/** Guard por rol reutilizable desde routers tRPC (`UNAUTHORIZED`/`FORBIDDEN`). */
+export type RoleGuard = (context: PermissionContext) => void;
+
+export function requireRoles(roles: readonly Role[]): RoleGuard {
+  const allowed = [...roles];
+  return (context: PermissionContext) => {
+    if (!allowed.includes(context.actor.role)) {
+      throw new AccessError(
+        "PERMISSION_DENIED",
+        `El rol ${context.actor.role} no está autorizado para esta operación.`,
+      );
+    }
+  };
+}
+
+export function guardRoles(context: PermissionContext, roles: readonly Role[]): void {
+  requireRoles(roles)(context);
 }

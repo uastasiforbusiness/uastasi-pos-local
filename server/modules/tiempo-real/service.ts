@@ -274,3 +274,22 @@ export function buildStateSnapshot(
     seq,
   } as StateSnapshotPayload;
 }
+
+/* -------------------------------------------------------------------------- */
+/* Conteo de conexiones para healthcheck                                      */
+/* -------------------------------------------------------------------------- */
+
+let connectedSocketCount = 0;
+
+export function getConnectedSocketCount(): number {
+  return connectedSocketCount;
+}
+
+export function resetConnectedSocketCount(): void {
+  connectedSocketCount = 0;
+}
+
+export function adjustConnectedSocketCount(delta: number): number {
+  connectedSocketCount = Math.max(0, connectedSocketCount + Math.trunc(delta));
+  return connectedSocketCount;
+}

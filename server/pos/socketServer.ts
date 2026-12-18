@@ -20,6 +20,7 @@ import { createAuditService } from "../modules/auditoria/service";
 import { TiempoRealEvents } from "../modules/tiempo-real/events";
 import {
   REALTIME_EVENT_POLICY,
+  adjustConnectedSocketCount,
   buildRealtimeEvent,
   buildStateSnapshot,
   currentEventSeq,
@@ -474,6 +475,7 @@ export function registerPosSocket(
       socket.disconnect(true);
       return;
     }
+    adjustConnectedSocketCount(1);
     store.setConnectedStations(io.sockets.sockets.size);
 
     // Cualquier evento entrante sin política se rechaza y se audita (F2-15/F2-08).
@@ -545,6 +547,7 @@ export function registerPosSocket(
     });
 
     socket.on("disconnect", () => {
+      adjustConnectedSocketCount(-1);
       store.setConnectedStations(io.sockets.sockets.size);
     });
 

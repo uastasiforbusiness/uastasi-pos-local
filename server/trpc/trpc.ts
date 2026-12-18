@@ -26,6 +26,7 @@ import {
 } from "../modules/acceso/service";
 import {
   guardPermission,
+  guardRoles,
   type PermissionContext,
 } from "../middlewares/permissions";
 import { invalidInputError, toTrpcError } from "./errors";
@@ -155,7 +156,15 @@ const t = initTRPC.context<TrpcContext>().create({
 export const router = t.router;
 export const publicProcedure = t.procedure;
 
-function resolveContext(ctx: TrpcContext, path = "trpc"): ResolvedTrpcContext {
+export type TrpcAccess =
+  | { permission: Permission }
+  | { roles: readonly Role[] };
+
+function resolveContext(
+  ctx: TrpcContext,
+  path = "trpc",
+  access: TrpcAccess = { permission: "admin.configure" },
+): ResolvedTrpcContext {
   const db = resolveDatabase(ctx);
   const actor = resolveActor(ctx);
   if (!actor) {
@@ -171,8 +180,13 @@ function resolveContext(ctx: TrpcContext, path = "trpc"): ResolvedTrpcContext {
   const ip = requestIp(ctx);
   const permissionContext: PermissionContext = { actor, deviceId, ip };
   try {
-    guardPermission(permissionContext, "admin.configure");
+    if ("roles" in access) {
+      guardRoles(permissionContext, access.roles);
+    } else {
+      guardPermission(permissionContext, access.permission);
+    }
   } catch (error) {
+    const rule = "roles" in access ? access.roles.join(",") : access.permission;
     try {
       createAuditService(db.connection, {
         actorId: actor.id,
@@ -184,8 +198,8 @@ function resolveContext(ctx: TrpcContext, path = "trpc"): ResolvedTrpcContext {
         entity: "trpc",
         entityId: path,
         action: "denied",
-        detail: `El rol ${actor.role} no tiene el permiso admin.configure.`,
-        newValue: { permission: "admin.configure", role: actor.role, action: path },
+        detail: `El rol ${actor.role} no está autorizado (${rule}).`,
+        newValue: { permission: rule, role: actor.role, action: path },
       });
     } catch {
       // El rechazo de permiso nunca se enmascara por un fallo de auditoría.
@@ -252,6 +266,89 @@ export function adminMutation<TInput, TOutput>(
         throw toTrpcError(error);
       }
     });
+}
+
+export type ProcedureResolver<TInput, TOutput> = (opts: {
+  ctx: ResolvedTrpcContext;
+  input: TInput;
+}) => TOutput | Promise<TOutput>;
+
+function buildProtectedQuery<TInput, TOutput>(
+  access: TrpcAccess,
+  schema: z.ZodType<TInput>,
+  resolver: ProcedureResolver<TInput, TOutput>,
+) {
+  const guard = t.middleware(({ ctx, next, path }) =>
+    next({ ctx: resolveContext(ctx, path, access) }),
+  );
+  return t.procedure
+    .input(z.unknown())
+    .use(guard)
+    .query(async opts => {
+      const input = parseInput(schema, opts.input);
+      try {
+        return await resolver({ ctx: opts.ctx as ResolvedTrpcContext, input });
+      } catch (error) {
+        throw toTrpcError(error);
+      }
+    });
+}
+
+function buildProtectedMutation<TInput, TOutput>(
+  access: TrpcAccess,
+  schema: z.ZodType<TInput>,
+  resolver: ProcedureResolver<TInput, TOutput>,
+) {
+  const guard = t.middleware(({ ctx, next, path }) =>
+    next({ ctx: resolveContext(ctx, path, access) }),
+  );
+  return t.procedure
+    .input(z.unknown())
+    .use(guard)
+    .mutation(async opts => {
+      const input = parseInput(schema, opts.input);
+      try {
+        return await resolver({ ctx: opts.ctx as ResolvedTrpcContext, input });
+      } catch (error) {
+        throw toTrpcError(error);
+      }
+    });
+}
+
+/** Query protegida por lista explícita de roles (p. ej. lectura Caja/Mesero). */
+export function roleQuery<TInput, TOutput>(
+  roles: readonly Role[],
+  schema: z.ZodType<TInput>,
+  resolver: ProcedureResolver<TInput, TOutput>,
+) {
+  return buildProtectedQuery({ roles }, schema, resolver);
+}
+
+/** Mutación protegida por lista explícita de roles. */
+export function roleMutation<TInput, TOutput>(
+  roles: readonly Role[],
+  schema: z.ZodType<TInput>,
+  resolver: ProcedureResolver<TInput, TOutput>,
+) {
+  return buildProtectedMutation({ roles }, schema, resolver);
+}
+
+/** Query protegida por un permiso de la matriz de Acceso. */
+export function permissionQuery<TInput, TOutput>(
+  permission: Permission,
+  schema: z.ZodType<TInput>,
+  resolver: ProcedureResolver<TInput, TOutput>,
+) {
+  return buildProtectedQuery({ permission }, schema, resolver);
+}
+
+/** Mutación protegida por un permiso de la matriz de Acceso. */
+export function permissionMutation<TInput, TOutput>(
+  permission: Permission,
+  schema: z.ZodType<TInput>,
+  resolver: ProcedureResolver<TInput, TOutput>,
+) {
+  return buildProtectedMutation({ permission }, schema, resolver);
 }
 
 /** Permite a futuros routers declarar otros permisos con el mismo guard. */

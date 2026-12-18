@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { SqliteDb } from "../../db/sqlite";
+import type { AuditEntry } from "../../../shared/types";
 import { AuditEventEmitter } from "./events";
 import { AuditRepo, type Clock } from "./repo";
 import type { AuditLogRow } from "./schema";
@@ -141,9 +142,92 @@ export class AuditService {
     return this.record({ ...input, action: input.action ?? "denied" });
   }
 
-  list(filter: { module?: string; actorId?: string; limit?: number } = {}): AuditLogRow[] {
+  list(
+    filter: {
+      module?: string;
+      actorId?: string;
+      action?: string;
+      from?: string;
+      to?: string;
+      limit?: number;
+    } = {},
+  ): AuditLogRow[] {
     return this.repo.list(filter);
   }
+}
+
+export type AuditListFilter = {
+  actorId?: string;
+  module?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+};
+
+export function toAuditEntry(row: AuditLogRow): AuditEntry {
+  return {
+    id: row.id,
+    createdAt: row.created_at,
+    actorId: row.actor_id,
+    actorName: row.actor_name,
+    module: row.module,
+    entity: row.entity,
+    entityId: row.entity_id,
+    action: row.action,
+    detail: row.detail,
+    previousValue: row.previous_value,
+    newValue: row.new_value,
+    reason: row.reason,
+    commandId: row.command_id,
+    deviceId: row.device_id,
+    ip: row.ip,
+  };
+}
+
+/** Proyección de lectura camelCase de `audit_log` (sin mutar ni auditar la lectura). */
+export function listAuditEntries(db: SqliteDb, filter: AuditListFilter = {}): AuditEntry[] {
+  return new AuditRepo(db).list(filter).map(toAuditEntry);
+}
+
+/** Exporta las entradas filtradas a CSV data-URI, sin secretos (`RN-AUD-06`). */
+export function exportAuditCsv(
+  db: SqliteDb,
+  filter: AuditListFilter = {},
+): { fileUrl: string } {
+  const entries = listAuditEntries(db, filter);
+  const columns: Array<keyof AuditEntry> = [
+    "createdAt",
+    "actorId",
+    "actorName",
+    "module",
+    "entity",
+    "entityId",
+    "action",
+    "detail",
+    "previousValue",
+    "newValue",
+    "reason",
+    "commandId",
+    "deviceId",
+    "ip",
+  ];
+  const escapeCsv = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+  const lines = [
+    columns.join(","),
+    ...entries.map(entry => columns.map(column => escapeCsv(entry[column])).join(",")),
+  ];
+  const csv = lines.join("\n");
+  return { fileUrl: `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}` };
+}
+
+/** Señales de fraude persistidas: aún sin detector en background (post-piloto). */
+export function listFraudAlerts(): Array<{
+  alertId: string;
+  type: string;
+  severity: "low" | "medium" | "high" | "critical";
+}> {
+  return [];
 }
 
 /** Crea el servicio y garantiza que `audit_log` exista. */

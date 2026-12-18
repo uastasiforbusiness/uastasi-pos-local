@@ -31,7 +31,7 @@ import {
   assertPrinterReachable,
   getPrintRuntime,
 } from "../printRuntime";
-import { adminMutation, adminQuery, router } from "../trpc";
+import { adminMutation, adminQuery, roleQuery, router } from "../trpc";
 
 const commandIdSchema = z.string().trim().min(1, "commandId es obligatorio");
 
@@ -364,7 +364,7 @@ const jobRetrySchema = z.object({
 });
 
 export const printJobsRouter = router({
-  list: adminQuery(jobsListSchema, ({ ctx, input }) => {
+  list: roleQuery(["admin", "cashier"], jobsListSchema, ({ ctx, input }) => {
     let status: JobStatus | undefined;
     if (input?.status !== undefined) {
       if (!JOB_STATUS_VALUES.includes(input.status as (typeof JOB_STATUS_VALUES)[number])) {

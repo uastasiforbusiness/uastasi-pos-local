@@ -35,7 +35,7 @@ function createStoreWithStaff(prefix: string) {
   return store;
 }
 
-async function startLoginServer(store: LocalPosStore) {
+async function startAuthServer(store: LocalPosStore) {
   const app = express();
   registerBodyParsers(app);
   app.post("/api/auth/login", createPinLoginHandler(store));
@@ -69,7 +69,7 @@ afterEach(async () => {
 describe("Login por PIN vía HTTP (F2-15)", () => {
   it("devuelve token y empleado para un PIN válido", async () => {
     const store = createStoreWithStaff("uastasi-login-ok-");
-    const url = await startLoginServer(store);
+    const url = await startAuthServer(store);
 
     const { status, payload } = await login(url, "2222");
 
@@ -81,7 +81,7 @@ describe("Login por PIN vía HTTP (F2-15)", () => {
 
   it("ignora headers de actor forjados en el login HTTP", async () => {
     const store = createStoreWithStaff("uastasi-login-headers-");
-    const url = await startLoginServer(store);
+    const url = await startAuthServer(store);
     const forged = {
       "x-actor-role": "admin",
       "x-pos-actor": JSON.stringify({ id: "falso", name: "Admin falso", role: "admin" }),
@@ -99,7 +99,7 @@ describe("Login por PIN vía HTTP (F2-15)", () => {
 
   it("bloquea temporalmente intentos repetidos de PIN inválido por dispositivo", async () => {
     const store = createStoreWithStaff("uastasi-login-limit-");
-    const url = await startLoginServer(store);
+    const url = await startAuthServer(store);
     const device = { "x-device-id": "estacion-1" };
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const { status, payload } = await login(url, "9999", device);
@@ -115,7 +115,7 @@ describe("Login por PIN vía HTTP (F2-15)", () => {
 
   it("no bloquea a otro dispositivo de la misma IP cuando uno falla su PIN", async () => {
     const store = createStoreWithStaff("uastasi-login-other-device-");
-    const url = await startLoginServer(store);
+    const url = await startAuthServer(store);
     for (let attempt = 0; attempt < 5; attempt += 1) await login(url, "9999", { "x-device-id": "estacion-a" });
 
     const blocked = await login(url, "2222", { "x-device-id": "estacion-a" });
@@ -128,7 +128,7 @@ describe("Login por PIN vía HTTP (F2-15)", () => {
 
   it("audita el intento fallido sin escribir el PIN en auditoría", async () => {
     const store = createStoreWithStaff("uastasi-login-audit-");
-    const url = await startLoginServer(store);
+    const url = await startAuthServer(store);
 
     await login(url, "9876");
 

@@ -30,6 +30,7 @@ import {
   settingsKey,
   type SettingsByCategory,
   type SettingsCategory,
+  type OnboardingSettings,
 } from "../../../shared/settings";
 import { createAuditService } from "../auditoria/service";
 import { ConfiguracionEventEmitter } from "./events";
@@ -997,3 +998,123 @@ export function resolvePrinterRoute(
   return chain[0];
 }
 
+
+// --- Onboarding (F2-10; validaciones completas en F3-05) ---------------------
+
+export type OnboardingChecklistItem = OnboardingSettings["checklist"][number];
+
+export type OnboardingStatus = {
+  completedAt: string | null;
+  completed: boolean;
+  checklist: OnboardingChecklistItem[];
+  noPrinterMode: boolean;
+};
+
+/** Estado actual de onboarding leído de `settings.onboarding.*`. */
+export function getOnboardingStatus(db: SqliteDb): OnboardingStatus {
+  const repo = new ConfiguracionRepo(db);
+  const read = <T>(key: string, fallback: T): T => {
+    const row = repo.getSetting(key);
+    if (!row) return fallback;
+    try {
+      return JSON.parse(row.value) as T;
+    } catch {
+      return fallback;
+    }
+  };
+  const defaults = DEFAULT_SETTINGS.onboarding;
+  const completedAt = read<string | null>("onboarding.completed_at", defaults.completed_at);
+  const checklist = read<OnboardingChecklistItem[]>("onboarding.checklist", defaults.checklist);
+  const noPrinterMode = read<boolean>("onboarding.no_printer_mode", defaults.no_printer_mode);
+  return {
+    completedAt,
+    completed:
+      completedAt !== null || (checklist.length > 0 && checklist.every(item => item.completed)),
+    checklist,
+    noPrinterMode,
+  };
+}
+
+export function listOnboardingChecklist(db: SqliteDb): OnboardingChecklistItem[] {
+  return getOnboardingStatus(db).checklist;
+}
+
+/** Marca un paso del checklist (1..7). F3-05 agregará las validaciones bloqueantes. */
+export function completeOnboardingStep(
+  tx: PosTransaction,
+  context: MutationContext,
+  input: { stepId: number },
+  options: ConfiguracionServiceOptions = {},
+): { checklist: OnboardingChecklistItem[] } {
+  if (!Number.isInteger(input.stepId) || input.stepId < 1 || input.stepId > 7) {
+    throw new ConfiguracionError("INVALID_INPUT", `Paso de onboarding inválido: ${input.stepId}`);
+  }
+  const current = getOnboardingStatus(tx.connection).checklist;
+  const existing = current.find(item => item.stepId === input.stepId);
+  if (existing?.completed) return { checklist: current };
+
+  const completedAt = updatedAtOf(context);
+  const updated = current.some(item => item.stepId === input.stepId)
+    ? current.map(item =>
+        item.stepId === input.stepId ? { ...item, completed: true, completedAt } : item,
+      )
+    : [...current, { stepId: input.stepId, completed: true, completedAt }].sort(
+        (left, right) => left.stepId - right.stepId,
+      );
+
+  setSetting(
+    tx,
+    {
+      ...context,
+      key: "onboarding.checklist",
+      category: "onboarding",
+      value: updated,
+    },
+    options,
+  );
+  const repo = new ConfiguracionRepo(tx.connection);
+  (options.events ?? new ConfiguracionEventEmitter()).onboardingStatusChanged({
+    ...eventEnvelope(context, repo),
+    checklist: updated,
+  });
+  return { checklist: updated };
+}
+
+/** Modo "Solo KDS / Sin impresoras" con motivo explícito y auditado. */
+export function enableNoPrinterMode(
+  tx: PosTransaction,
+  context: MutationContext,
+  input: { reason: string },
+  options: ConfiguracionServiceOptions = {},
+): { ok: true } {
+  const reason = input.reason?.trim();
+  if (!reason) {
+    throw new ConfiguracionError("INVALID_INPUT", "El motivo del modo sin impresoras es obligatorio.");
+  }
+  setSetting(
+    tx,
+    {
+      ...context,
+      key: "onboarding.no_printer_mode",
+      category: "onboarding",
+      value: true,
+    },
+    options,
+  );
+  auditFor(tx, context).record({
+    module: "settings",
+    entity: "onboarding",
+    entityId: "no_printer_mode",
+    action: "enable_no_printer_mode",
+    reason,
+    newValue: { no_printer_mode: true },
+    commandId: context.commandId,
+  });
+  const status = getOnboardingStatus(tx.connection);
+  const repo = new ConfiguracionRepo(tx.connection);
+  (options.events ?? new ConfiguracionEventEmitter()).onboardingStatusChanged({
+    ...eventEnvelope(context, repo),
+    checklist: status.checklist,
+  });
+  return { ok: true };
+}

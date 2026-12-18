@@ -59,7 +59,16 @@ export class AuditRepo {
       | undefined;
   }
 
-  list(filter: { module?: string; actorId?: string; limit?: number } = {}): AuditLogRow[] {
+  list(
+    filter: {
+      module?: string;
+      actorId?: string;
+      action?: string;
+      from?: string;
+      to?: string;
+      limit?: number;
+    } = {},
+  ): AuditLogRow[] {
     const conditions: string[] = [];
     const params: SQLInputValue[] = [];
     if (filter.module) {
@@ -69,6 +78,18 @@ export class AuditRepo {
     if (filter.actorId) {
       conditions.push("actor_id = ?");
       params.push(filter.actorId);
+    }
+    if (filter.action) {
+      conditions.push("action = ?");
+      params.push(filter.action);
+    }
+    if (filter.from) {
+      conditions.push("created_at >= ?");
+      params.push(filter.from);
+    }
+    if (filter.to) {
+      conditions.push("created_at <= ?");
+      params.push(filter.to);
     }
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
     const limit = Math.max(1, Math.min(filter.limit ?? 100, 1000));

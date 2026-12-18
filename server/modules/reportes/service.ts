@@ -9,6 +9,8 @@
 
 import type { SqliteDb } from "../../db/sqlite";
 import { roundHalfUp, sumCents } from "../../../shared/money";
+import type { AuditEntry } from "../../../shared/types";
+import { listAuditEntries } from "../auditoria/service";
 import { listProducts } from "../catalogo/service";
 import { getShift } from "../caja/service";
 import { listStock } from "../inventario/service";
@@ -163,5 +165,51 @@ export function buildReports(db: SqliteDb, input: BuildReportsInput = {}): Opera
     approximate: true,
     profitDisclaimer: APPROXIMATE_PROFIT_DISCLAIMER,
     lowStock,
+  };
+}
+
+export type AuditReportFilter = {
+  actor?: string;
+  module?: string;
+  action?: string;
+  from?: string;
+  to?: string;
+  limit?: number;
+};
+
+export type AuditReport = {
+  generatedAt: string;
+  total: number;
+  entries: AuditEntry[];
+  summary: {
+    byAction: Record<string, number>;
+    byModule: Record<string, number>;
+  };
+};
+
+/** Reporte de auditoría (solo Admin): proyección read-only de `audit_log`. */
+export function buildAuditReport(
+  db: SqliteDb,
+  input: AuditReportFilter = {},
+): AuditReport {
+  const entries = listAuditEntries(db, {
+    actorId: input.actor?.trim() || undefined,
+    module: input.module?.trim() || undefined,
+    action: input.action?.trim() || undefined,
+    from: input.from,
+    to: input.to,
+    limit: input.limit ?? 200,
+  });
+  const byAction: Record<string, number> = {};
+  const byModule: Record<string, number> = {};
+  for (const entry of entries) {
+    byAction[entry.action] = (byAction[entry.action] ?? 0) + 1;
+    byModule[entry.module] = (byModule[entry.module] ?? 0) + 1;
+  }
+  return {
+    generatedAt: new Date().toISOString(),
+    total: entries.length,
+    entries,
+    summary: { byAction, byModule },
   };
 }
