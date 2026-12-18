@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashPin, LocalPosStore } from "./store";
+import { sumCents, toCents } from "../../shared/money";
 import type { PosTransaction } from "../db/client";
 import { createPrinter, setPrinterRoute, setSetting } from "../modules/configuracion/service";
 import { PrintJobsRepo } from "../modules/impresion/repo";
@@ -267,6 +268,76 @@ describe("LocalPosStore", () => {
 
     expect(state.sales[0]?.orderIds).toEqual(expect.arrayContaining(created.orderIds));
     expect(state.deliveries[0]).toMatchObject({ paymentStatus: "paid", paymentMethod: "cash" });
+  });
+
+  it("normaliza precio y costo a centavos enteros con half-up al guardar catálogo", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const product = store.saveProduct(admin.employee.id, {
+      name: "Producto centavos",
+      sku: "CEN-001",
+      type: "sellable",
+      category: "Platos fuertes",
+      price: 19.995,
+      cost: 2.675,
+      stock: 5,
+      minStock: 1,
+      station: "kitchen",
+      active: true,
+      emoji: "🍽️",
+      recipe: [],
+    });
+
+    expect(product.price).toBe(20);
+    expect(product.cost).toBe(2.68);
+    expect(Number.isInteger(toCents(product.price))).toBe(true);
+    expect(Number.isInteger(toCents(product.cost))).toBe(true);
+    expect(toCents(product.price)).toBe(2000);
+    expect(toCents(product.cost)).toBe(268);
+    const persisted = store.publicState().products.find(item => item.id === product.id)!;
+    expect(toCents(persisted.price)).toBe(2000);
+    expect(toCents(persisted.cost)).toBe(268);
+  });
+
+  it("calcula IVA 16 % sobre $270.00 = $43.20 exacto y pagos mixtos en centavos", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    const product = store.saveProduct(admin.employee.id, {
+      name: "Banquete 270",
+      sku: "IVA-270",
+      type: "sellable",
+      category: "Platos fuertes",
+      price: 270,
+      cost: 100,
+      stock: 10,
+      minStock: 1,
+      station: "kitchen",
+      active: true,
+      emoji: "🍽️",
+      recipe: [],
+    });
+    const table = store.publicState().tables[0]!;
+    store.createOrder(cashier.employee.id, {
+      origin: "table",
+      tableId: table.id,
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const sale = store.checkoutTable(cashier.employee.id, table.id, "mixed", [
+      { method: "cash", amount: 270, label: "Persona 1" },
+      { method: "transfer", amount: 43.2, label: "Persona 2" },
+    ]);
+
+    expect(toCents(sale.subtotal)).toBe(27000);
+    expect(toCents(sale.tax)).toBe(4320);
+    expect(toCents(sale.total)).toBe(31320);
+    const paymentCents = sale.payments.map(payment => toCents(payment.amount));
+    expect(paymentCents).toEqual([27000, 4320]);
+    expect(paymentCents.every(cents => Number.isInteger(cents))).toBe(true);
+    expect(sumCents(paymentCents)).toBe(toCents(sale.total));
+    const persisted = store.publicState().sales[0]!;
+    expect(toCents(persisted.tax)).toBe(4320);
+    expect(toCents(persisted.total)).toBe(31320);
   });
 
   it("registra el desglose de un cobro mixto y suma solo efectivo al corte", () => {

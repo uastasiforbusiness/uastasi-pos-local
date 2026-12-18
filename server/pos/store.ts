@@ -1,6 +1,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
+import { fromCents, roundHalfUp, sumCents, taxCents, toCents } from "../../shared/money";
 import {
   openSharedDatabase,
   releaseSharedDatabase,
@@ -209,9 +210,12 @@ export type CreateOrderInput = {
   commandId?: string;
 };
 
-const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
-/** Dinero en centavos enteros para las plantillas de impresión (`RN-DAT-01`). */
-const toCents = (value: number) => Math.round((value + Number.EPSILON) * 100);
+/**
+ * Frontera del blob legado v1: los cálculos se hacen en centavos enteros con
+ * `shared/money.ts` y solo se serializan como pesos decimales para no romper
+ * el contrato del blob/UI mientras dure la migración a módulos (ver F2-16).
+ */
+const asLegacyPesos = (value: number) => fromCents(toCents(value));
 /** Hora local `hh:mm` para las plantillas de comandas y tickets. */
 const hhmm = (iso: string) => {
   const date = new Date(iso);
@@ -231,12 +235,13 @@ function aggregateTicketLines(orders: Order[]): TicketLine[] {
   for (const order of orders) {
     for (const item of order.items) {
       const existing = lines.get(item.productId);
+      const lineTotalCents = toCents(item.price) * item.qty;
       if (existing) {
         existing.qty += item.qty;
-        existing.totalCents += toCents(item.price * item.qty);
+        existing.totalCents += lineTotalCents;
         if (item.note) existing.note = existing.note ? `${existing.note}; ${item.note}` : item.note;
       } else {
-        lines.set(item.productId, { qty: item.qty, name: item.name, totalCents: toCents(item.price * item.qty), note: item.note });
+        lines.set(item.productId, { qty: item.qty, name: item.name, totalCents: lineTotalCents, note: item.note });
       }
     }
   }
@@ -850,13 +855,37 @@ export class LocalPosStore {
 
   private registerSale(actor: Employee, orderIds: string[], paymentMethod: PaymentMethod, serviceFee: number, suppliedPayments?: PaymentAllocation[]) {
     const orders = this.data.orders.filter(order => orderIds.includes(order.id));
-    const subtotal = roundMoney(orders.reduce((total, order) => total + order.items.reduce((sum, item) => sum + item.price * item.qty, 0), 0) + serviceFee);
-    const tax = roundMoney(subtotal * this.data.settings.taxRate);
-    const cost = roundMoney(orders.reduce((total, order) => total + order.items.reduce((sum, item) => sum + item.cost * item.qty, 0), 0));
-    const total = roundMoney(subtotal + tax);
-    const payments = paymentMethod === "mixed" ? (suppliedPayments || []).map(payment => ({ method: payment.method, amount: roundMoney(Number(payment.amount)), label: payment.label?.trim() || undefined })).filter(payment => ["cash", "card", "transfer"].includes(payment.method) && payment.amount > 0) : [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amount: total }];
-    if (!payments.length || roundMoney(payments.reduce((sum, payment) => sum + payment.amount, 0)) !== total) throw new Error("El desglose de pago no coincide con el total de la venta.");
-    const sale: Sale = { id: randomUUID(), code: this.nextCode("sale", "VTA"), orderIds, subtotal, tax, cost, total, paymentMethod, payments, createdAt: now(), employeeId: actor.id };
+    const items = orders.flatMap(order => order.items);
+    const subtotalCents = sumCents([
+      ...items.map(item => toCents(item.price) * item.qty),
+      toCents(serviceFee),
+    ]);
+    const tax = taxCents(subtotalCents, this.data.settings.taxRate * 100);
+    const cost = sumCents(items.map(item => toCents(item.cost) * item.qty));
+    const totalCents = subtotalCents + tax;
+    const mixedPayments = (suppliedPayments || []).flatMap(payment => {
+      const rawAmount = Number(payment.amount);
+      if (!Number.isFinite(rawAmount) || !["cash", "card", "transfer"].includes(payment.method)) return [];
+      const cents = toCents(rawAmount);
+      if (cents <= 0) return [];
+      return [{ method: payment.method, amount: fromCents(cents), label: payment.label?.trim() || undefined }];
+    });
+    const payments = paymentMethod === "mixed" ? mixedPayments : [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amount: fromCents(totalCents) }];
+    const paidCents = sumCents(payments.map(payment => toCents(payment.amount)));
+    if (!payments.length || paidCents !== totalCents) throw new Error("El desglose de pago no coincide con el total de la venta.");
+    const sale: Sale = {
+      id: randomUUID(),
+      code: this.nextCode("sale", "VTA"),
+      orderIds,
+      subtotal: fromCents(subtotalCents),
+      tax: fromCents(tax),
+      cost: fromCents(cost),
+      total: fromCents(totalCents),
+      paymentMethod,
+      payments,
+      createdAt: now(),
+      employeeId: actor.id,
+    };
     this.data.sales.unshift(sale);
     return sale;
   }
@@ -866,7 +895,7 @@ export class LocalPosStore {
     if (this.data.shifts.some(shift => shift.status === "open")) throw new Error("Ya existe una caja abierta.");
     const amount = Number(openingFloat);
     if (!Number.isFinite(amount) || amount < 0) throw new Error("El fondo inicial debe ser cero o mayor.");
-    const shift: Shift = { id: randomUUID(), code: this.nextCode("shift", "TUR"), openedBy: actor.id, openedAt: now(), openingFloat: roundMoney(amount), status: "open", closedAt: null, countedCash: null, difference: null };
+    const shift: Shift = { id: randomUUID(), code: this.nextCode("shift", "TUR"), openedBy: actor.id, openedAt: now(), openingFloat: asLegacyPesos(amount), status: "open", closedAt: null, countedCash: null, difference: null };
     this.data.shifts.unshift(shift);
     this.audit(actor.name, "CAJA", `Abrió ${shift.code} con fondo ${amount}.`);
     this.persist();
@@ -879,7 +908,7 @@ export class LocalPosStore {
     if (!shift) throw new Error("Abre una caja antes de registrar movimientos.");
     const amount = Number(input.amount);
     if (!Number.isFinite(amount) || amount <= 0 || !input.reason?.trim()) throw new Error("Indica un importe y un motivo válidos.");
-    this.data.cashMovements.unshift({ id: randomUUID(), shiftId: shift.id, type: input.type, amount: roundMoney(amount), reason: input.reason.trim(), createdAt: now(), employeeId: actor.id });
+    this.data.cashMovements.unshift({ id: randomUUID(), shiftId: shift.id, type: input.type, amount: asLegacyPesos(amount), reason: input.reason.trim(), createdAt: now(), employeeId: actor.id });
     this.audit(actor.name, "CAJA", `${input.type === "in" ? "Entrada" : "Salida"} de caja: ${amount}.`);
     this.persist();
   }
@@ -893,14 +922,25 @@ export class LocalPosStore {
     shift.closedAt = now();
     // Solo cuentan las ventas cobradas dentro de la ventana del turno; las ventas fuera de turno
     // quedan fuera del efectivo esperado y se revelan como diferencia explicable en el corte.
-    const cashSales = this.data.sales
-      .filter(sale => sale.createdAt >= shift.openedAt && sale.createdAt <= shift.closedAt!)
-      .reduce((total, sale) => total + sale.payments.filter(payment => payment.method === "cash").reduce((sum, payment) => sum + payment.amount, 0), 0);
+    const cashSalesCents = sumCents(
+      this.data.sales
+        .filter(sale => sale.createdAt >= shift.openedAt && sale.createdAt <= shift.closedAt!)
+        .flatMap(sale =>
+          sale.payments.filter(payment => payment.method === "cash").map(payment => toCents(payment.amount)),
+        ),
+    );
     const movements = this.data.cashMovements.filter(movement => movement.shiftId === shift.id);
-    const entries = movements.filter(movement => movement.type === "in").reduce((total, movement) => total + movement.amount, 0);
-    const exits = movements.filter(movement => movement.type === "out").reduce((total, movement) => total + movement.amount, 0);
-    const expected = roundMoney(shift.openingFloat + cashSales + entries - exits);
-    shift.status = "closed"; shift.closedAt = now(); shift.countedCash = roundMoney(counted); shift.difference = roundMoney(counted - expected);
+    const entriesCents = sumCents(
+      movements.filter(movement => movement.type === "in").map(movement => toCents(movement.amount)),
+    );
+    const exitsCents = sumCents(
+      movements.filter(movement => movement.type === "out").map(movement => toCents(movement.amount)),
+    );
+    const expectedCents = toCents(shift.openingFloat) + cashSalesCents + entriesCents - exitsCents;
+    const countedCents = toCents(counted);
+    const differenceCents = countedCents - expectedCents;
+    const expected = fromCents(expectedCents);
+    shift.status = "closed"; shift.closedAt = now(); shift.countedCash = fromCents(countedCents); shift.difference = fromCents(differenceCents);
     this.audit(actor.name, "CAJA", `Cerró ${shift.code} con diferencia ${shift.difference}.`);
     this.persist();
     return { shift, expected };
@@ -914,7 +954,7 @@ export class LocalPosStore {
     let product = input.id ? this.data.products.find(item => item.id === input.id) : undefined;
     if (product) {
       const previousStock = product.stock;
-      Object.assign(product, { ...input, type: input.type!, recipe: input.recipe || product.recipe || [], price: roundMoney(price), cost: roundMoney(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), active: input.active ?? true });
+      Object.assign(product, { ...input, type: input.type!, recipe: input.recipe || product.recipe || [], price: asLegacyPesos(price), cost: asLegacyPesos(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), active: input.active ?? true });
       const stockChange = product.stock - previousStock;
       if (stockChange !== 0) {
         this.data.inventoryMovements.unshift({ id: randomUUID(), productId: product.id, productName: product.name, type: "adjustment", qty: stockChange, reason: "Edición de producto", createdAt: now(), employeeId: actor.id, resultingStock: product.stock });
@@ -922,7 +962,7 @@ export class LocalPosStore {
       this.audit(actor.name, "PRODUCTO", `Actualizó ${product.name}.`);
     } else {
       if (this.data.products.some(item => item.sku.toLowerCase() === input.sku!.trim().toLowerCase())) throw new Error("El SKU ya está en uso.");
-      product = { id: randomUUID(), sku: input.sku.trim(), name: input.name.trim(), type: input.type!, category: input.category.trim(), price: roundMoney(price), cost: roundMoney(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), station: input.station!, active: true, emoji: input.emoji?.trim() || "🍽️", recipe: input.recipe || [] };
+      product = { id: randomUUID(), sku: input.sku.trim(), name: input.name.trim(), type: input.type!, category: input.category.trim(), price: asLegacyPesos(price), cost: asLegacyPesos(cost), stock: Math.floor(stock), minStock: Math.floor(minStock), station: input.station!, active: true, emoji: input.emoji?.trim() || "🍽️", recipe: input.recipe || [] };
       this.data.products.unshift(product);
       this.audit(actor.name, "PRODUCTO", `Creó ${product.name}.`);
     }
@@ -1119,7 +1159,7 @@ export class LocalPosStore {
         items: aggregateTicketLines(orders),
         subtotalCents: toCents(sale.subtotal),
         taxCents: toCents(sale.tax),
-        taxRatePct: Math.round(this.data.settings.taxRate * 100),
+        taxRatePct: roundHalfUp(this.data.settings.taxRate * 100),
         totalCents: toCents(sale.total),
         payments: this.ticketPayments(sale),
       }),
@@ -1145,7 +1185,7 @@ export class LocalPosStore {
         shippingCents: toCents(delivery.fee),
         subtotalCents: toCents(sale.subtotal),
         taxCents: toCents(sale.tax),
-        taxRatePct: Math.round(this.data.settings.taxRate * 100),
+        taxRatePct: roundHalfUp(this.data.settings.taxRate * 100),
         totalCents: toCents(sale.total),
         payments: this.ticketPayments(sale),
         paid: true,
@@ -1190,17 +1230,25 @@ export class LocalPosStore {
 
   private buildReports() {
     const sales = this.data.sales;
-    const revenue = roundMoney(sales.reduce((total, sale) => total + sale.total, 0));
-    const cost = roundMoney(sales.reduce((total, sale) => total + sale.cost, 0));
+    const revenueCents = sumCents(sales.map(sale => toCents(sale.total)));
+    const costCents = sumCents(sales.map(sale => toCents(sale.cost)));
     const orders = this.data.orders.filter(order => order.status !== "cancelled").length;
-    const avgTicket = sales.length ? roundMoney(revenue / sales.length) : 0;
+    const avgTicketCents = sales.length ? roundHalfUp(revenueCents / sales.length) : 0;
     const lowStock = this.data.products.filter(product => product.stock <= product.minStock).length;
-    const labor = roundMoney(this.data.attendance.reduce((total, entry) => {
+    const laborCents = roundHalfUp(this.data.attendance.reduce((total, entry) => {
       const employee = this.data.employees.find(item => item.id === entry.employeeId);
       const end = entry.checkOut ? new Date(entry.checkOut).getTime() : Date.now();
       const hours = Math.max(0, end - new Date(entry.checkIn).getTime()) / 3_600_000;
-      return total + hours * (employee?.hourlyRate || 0);
+      return total + hours * toCents(employee?.hourlyRate || 0);
     }, 0));
-    return { revenue, cost, profit: roundMoney(revenue - cost - labor), orders, avgTicket, lowStock, labor };
+    return {
+      revenue: fromCents(revenueCents),
+      cost: fromCents(costCents),
+      profit: fromCents(revenueCents - costCents - laborCents),
+      orders,
+      avgTicket: fromCents(avgTicketCents),
+      lowStock,
+      labor: fromCents(laborCents),
+    };
   }
 }

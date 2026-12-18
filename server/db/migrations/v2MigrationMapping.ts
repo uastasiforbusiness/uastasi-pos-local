@@ -7,7 +7,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { toCents } from "../../../shared/money";
+import { roundHalfUp, toCents } from "../../../shared/money";
 import {
   getDefaultFeatureFlag,
   type BusinessProfile as CanonicalProfile,
@@ -234,7 +234,7 @@ export class LegacyV2Mapper {
 
     this.ivaRatePct = Math.max(
       0,
-      Math.min(100, Math.round(this.state.settings.taxRate * 100)),
+      Math.min(100, roundHalfUp(this.state.settings.taxRate * 100)),
     );
     const settings = this.state.settings;
     this.upsertSetting("business.name", "business", settings.businessName.trim());
