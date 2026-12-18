@@ -5,13 +5,13 @@
 ## F0 — Higiene y fronteras
 
 - [x] **F0-01** Limpiar lastre de plantilla y fijar línea base (Ticket #1) — `pnpm check && pnpm test && pnpm build && pnpm desktop:check` ✅ 17 dic 2026: `tsc` verde, 26 pruebas, build y `desktop:check` verdes
-- [ ] **F0-02** Validar driver SQLite y empaquetado Windows (D-04) — `node scripts/check-sqlite.mjs` + `pnpm desktop:pack:win`
-- [ ] **F0-03** Esqueleto `server/modules/` y `shared/{types,money,settings,feature-flags}.ts` + test de fronteras
+- [ ] **F0-02** Validar driver SQLite y empaquetado Windows (D-04) — `node scripts/check-sqlite.mjs` + `pnpm desktop:pack:win` — pendiente de `pnpm desktop:pack:win` en Windows y del registro de la decisión en `docs/estado-actual-codigo.md` §3.2 / `docs/reglas.md` §13
+- [x] **F0-03** Esqueleto `server/modules/` y `shared/{types,money,settings,feature-flags}.ts` + test de fronteras — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 12 archivos / 165 pruebas verdes (incluye 79 de `shared/` y 5 de `server/architecture.test.ts`); 15 módulos con `{service,repo,events,schema}.ts`; `shared/types.ts` con tipos canónicos
 - [ ] **F0-04** Drizzle SQLite + cliente de base y transacciones (`BEGIN IMMEDIATE`, WAL, `synchronous=FULL`)
 - [ ] **F0-05** Middlewares guard, auditoría con redacción de secretos e idempotencia (`processed_commands`)
 - [ ] **F0-06** Tiempo real: snapshot filtrado por rol y broadcast calculado una vez
 - [ ] **F0-07** Configuración base: `settings`, `business_profile`, `feature_flags` + defaults por perfil
-- [ ] **F0-08** Shell de UI `Settings/` con 15 secciones (solo admin)
+- [ ] **F0-08** Shell de UI `Settings/` con 15 secciones (solo admin) — parcial: existe `client/src/pages/Settings/` con 15 secciones, pero aún no está montado en la app ni con ruta protegida solo para admin (requiere cableado en `Home.tsx`/`App.tsx` y prueba)
 - [ ] **F0-09** Cierre de F0: suite completa verde y `todo.md` actualizado
 
 ## F1 — Impresión ESC/POS
