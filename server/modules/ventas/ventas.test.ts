@@ -65,9 +65,10 @@ function setupOrder(client: PosDbClient, qty = 2) {
       costCents: 1_000,
     }),
   ).product;
-  return client.withTransaction(tx =>
+  const order = client.withTransaction(tx =>
     createOrder(tx, ORDER_CONTEXT, { origin: "direct", items: [{ productId: product.id, qty }] }),
   );
+  return { ...order, product };
 }
 
 describe("módulo Ventas y Pagos (F2-05)", () => {
@@ -151,6 +152,39 @@ describe("módulo Ventas y Pagos (F2-05)", () => {
     expect(frozen.tax_rate_pct).toBe(16);
     expect(sale.taxCents).toBe(1_600);
     expect(sale.totalCents).toBe(11_600);
+  });
+
+  it("congela precio y costo de catálogo por línea aunque cambien antes de cobrar", () => {
+    const client = createClient();
+    const { orderIds, product } = setupOrder(client, 2);
+    client.withTransaction(tx =>
+      saveProduct(tx, CATALOG_CONTEXT, {
+        id: product.id,
+        sku: product.sku,
+        name: product.name,
+        categoryId: product.categoryId,
+        trackStock: false,
+        priceCents: 9_000,
+        costCents: 4_000,
+      }),
+    );
+
+    const sale = client.withTransaction(tx =>
+      registerSale(tx, SALE_CONTEXT, { orderIds, paymentMethod: "cash" }),
+    );
+    expect(sale.subtotalCents).toBe(10_000);
+    expect(sale.costCents).toBe(2_000);
+    expect(sale.taxCents).toBe(1_600);
+    const item = client.connection
+      .prepare(
+        "SELECT unit_price_cents, unit_cost_cents, tax_rate_pct FROM order_items WHERE order_id = ?",
+      )
+      .get(orderIds[0]!) as {
+      unit_price_cents: number;
+      unit_cost_cents: number;
+      tax_rate_pct: number;
+    };
+    expect(item).toEqual({ unit_price_cents: 5_000, unit_cost_cents: 1_000, tax_rate_pct: 16 });
   });
 
   it("suma el fee de servicio en centavos al subtotal y a su IVA", () => {
