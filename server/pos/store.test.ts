@@ -273,6 +273,61 @@ describe("Cobros de mesa", () => {
   });
 });
 
+describe("Titularidad del turno (F2-18)", () => {
+  it("el cajero titular cierra su propio turno", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    store.openShift(cashier.employee.id, 10);
+    const close = store.closeShift(cashier.employee.id, 10);
+
+    expect(close.shift.status).toBe("closed");
+    expect(store.publicState().audit.some(entry => entry.detail.includes("Excepción de Admin"))).toBe(false);
+  });
+
+  it("un cajero no puede cerrar el turno abierto por otro cajero", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    store.saveEmployee(admin.employee.id, { name: "Segunda Caja", role: "cashier", hourlyRate: 0, pin: "6666" });
+    const otherCashier = store.authenticate("6666");
+    store.openShift(cashier.employee.id, 10);
+
+    expect(() => store.closeShift(otherCashier.employee.id, 10)).toThrow(/SHIFT_NOT_OWNER/);
+    expect(store.publicState().openShift?.status).toBe("open");
+    expect(store.publicState().shifts.find(shift => shift.status === "open")?.closedAt).toBeNull();
+  });
+
+  it("Admin cierra el turno de un cajero y deja auditoría de la excepción", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    store.openShift(cashier.employee.id, 10);
+
+    const close = store.closeShift(admin.employee.id, 10);
+    expect(close.shift.status).toBe("closed");
+    expect(
+      store.publicState().audit.some(entry => entry.detail.includes("Excepción de Admin")),
+    ).toBe(true);
+  });
+
+  it("turno legacy sin titular: cajero rechazado, Admin permitido y auditado", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    store.openShift(cashier.employee.id, 10);
+    const rawStore = store as unknown as { data: { shifts: Array<{ openedBy: string }> } };
+    rawStore.data.shifts[0]!.openedBy = "";
+
+    expect(() => store.closeShift(cashier.employee.id, 10)).toThrow(/SHIFT_NOT_OWNER/);
+    expect(store.publicState().openShift?.status).toBe("open");
+    const close = store.closeShift(admin.employee.id, 10);
+    expect(close.shift.status).toBe("closed");
+    expect(
+      store.publicState().audit.some(entry => entry.detail.includes("Excepción de Admin")),
+    ).toBe(true);
+  });
+});
+
 describe("Movimientos de inventario", () => {
   it("registra una entrada con actor, motivo y saldo", () => {
     const { store, adminId, product } = inventoryFixture();

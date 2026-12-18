@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.5 — Final |
+| **Versión** | 1.6 — Final |
 | **Fecha** | 17 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -339,6 +339,7 @@ Toda respuesta de error de negocio usa `{ code, message, field? }`. El `message`
 | `INVALID_ORDER_STATE` | Transición de comanda/delivery no permitida |
 | `INVALID_PAYMENT_SPLIT` | Desglose mixto no suma el total o contiene aportaciones inválidas |
 | `INSUFFICIENT_CASH_TENDERED` | Efectivo entregado menor a la parte en efectivo asignada a la venta |
+| `SHIFT_NOT_OWNER` | Cierre de turno por alguien que no es su titular ni Admin |
 | `MIGRATION_FAILED` | Migración v1→v2 falló; rollback aplicado |
 
 ---
@@ -411,6 +412,7 @@ received/preparing/ready → cancelled
 - **RN-CAJ-04**: El corte registra efectivo contado y diferencia (sobrante/faltante); historial de cortes visible.
 - **RN-CAJ-05**: El corte **no** es el cierre fiscal; CFDI vive en su propio módulo separado.
 - **RN-CAJ-06**: Efectivo esperado y contado se manejan en centavos (RT-04).
+- **RN-CAJ-07**: **Titularidad del turno.** El turno pertenece al empleado que lo abrió (`shifts.opened_by`). Solo el titular puede cerrarlo; otro cajero recibe `SHIFT_NOT_OWNER`. **Excepción de Admin:** Admin puede cerrar el turno de otro (o un turno legacy sin titular) y la excepción se audita en `audit_log` (`close_foreign` con `owner_id`, `closed_by`, `actor_role` y motivo). Un turno legacy sin titular (`opened_by` vacío) solo puede cerrarlo Admin.
 
 ### 6.7 Ventas y pagos 🟡
 
@@ -551,6 +553,8 @@ La especificación implementable (DDL, worker, comandos ESC/POS, backoff, planti
 | Reportes antifraude / auditoría | ✅ | — | — | — | — |
 | Administración / setup / configuración (negocio, tarifas delivery, reglas caja, impresoras, respaldos) | ✅ | — | — | — | — |
 | **Voids / descuentos / reembolsos** | ✅ | **override manager** | — | — | — |
+
+**Titularidad del turno (`RN-CAJ-07`):** Admin puede cerrar cualquier turno (excepción auditada `close_foreign`); Cajero solo puede cerrar el turno que abrió (`shift.opened_by === actor.id`); si no, `SHIFT_NOT_OWNER` (mapeado a `FORBIDDEN`).
 
 ---
 
@@ -729,7 +733,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.3 | 17 dic 2026 | Endurecimiento de red (F2-15): Socket.io exige token de sesión en el handshake y valida rol mínimo por evento con auditoría de denegados; login por PIN pasa a `POST /api/auth/login` y se retira `auth:pin` de Socket.io; CORS en lista blanca con error de arranque ante origen comodín en producción; límite de cuerpo HTTP de 1 MB; headers de actor ignorados en todos los transportes |
 | 1.4 | 18 dic 2026 | Idempotencia endurecida: replay con payload distinto se rechaza con `CONFLICT` y auditoría `idempotency_conflict`; el cliente genera y preserva `commandId` desde el primer intento; en producción la identidad tRPC solo proviene del Bearer token de sesión (se ignora `ctx.actor` inyectado); re-migración v1→v2 con no-op por hash, guardas `--force`, respaldo `.bak` verificado y reconciliación de stock deduplicada |
 | 1.5 | 18 dic 2026 | F2-17: `RN-PAG-07/08` distinguen efectivo asignado (`cash_assigned_cents`) y efectivo entregado (`cash_tendered_cents`) con vuelto en centavos; el cobro se valida antes de mutar estado y el reintento no requiere recargar; código `INSUFFICIENT_CASH_TENDERED`; columnas aditivas en `sales` |
+| 1.6 | 18 dic 2026 | F2-18: `RN-CAJ-07` define la titularidad del turno (`shifts.opened_by`): solo el titular cierra su turno, Admin puede cerrar otro con excepción auditada `close_foreign`, y un turno legacy sin titular solo lo cierra Admin; nuevo código `SHIFT_NOT_OWNER` mapeado a `FORBIDDEN`; guard `canCloseShift` en `middlewares/permissions.ts` |
 
 ---
 
-*Fin del documento v1.5. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.6. Toda modificación se versiona aquí antes de tocarse el código.*

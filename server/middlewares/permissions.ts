@@ -68,3 +68,20 @@ export function requireRoles(roles: readonly Role[]): RoleGuard {
 export function guardRoles(context: PermissionContext, roles: readonly Role[]): void {
   requireRoles(roles)(context);
 }
+
+/**
+ * Politica de titularidad del turno (`RN-CAJ-07`, F2-18).
+ *
+ * - Admin puede cerrar cualquier turno (excepcion auditada por Caja).
+ * - Un cajero solo puede cerrar el turno que abrio (`opened_by`).
+ * - Un turno legacy sin titular solo lo puede cerrar Admin.
+ */
+export function canCloseShift(
+  actor: Pick<Actor, "id" | "role">,
+  shiftOwnerId: string | null | undefined,
+): boolean {
+  if (actor.role === "admin") return true;
+  const ownerId = typeof shiftOwnerId === "string" ? shiftOwnerId.trim() : "";
+  if (!ownerId) return false;
+  return actor.id === ownerId;
+}

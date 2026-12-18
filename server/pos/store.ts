@@ -1309,6 +1309,13 @@ export class LocalPosStore {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const shift = this.data.shifts.find(item => item.status === "open");
     if (!shift) throw new Error("No hay una caja abierta.");
+    // F2-18: solo el titular del turno o Admin pueden cerrarlo (RN-CAJ-07).
+    const ownerId = typeof shift.openedBy === "string" ? shift.openedBy.trim() : "";
+    const isOwner = ownerId.length > 0 && ownerId === actor.id;
+    if (!isOwner && actor.role !== "admin") {
+      throw new Error("SHIFT_NOT_OWNER: Solo el titular del turno o un administrador puede cerrarlo.");
+    }
+    const closesForeignShift = !isOwner;
     const counted = Number(countedCash);
     if (!Number.isFinite(counted) || counted < 0) throw new Error("Ingresa el efectivo contado.");
     shift.closedAt = now();
@@ -1336,6 +1343,13 @@ export class LocalPosStore {
     shift.countedCashCents = countedCents;
     shift.differenceCents = differenceCents;
     this.audit(actor.name, "CAJA", `Cerró ${shift.code} con diferencia ${formatMoney(differenceCents)}.`);
+    if (closesForeignShift) {
+      this.audit(
+        actor.name,
+        "CAJA",
+        `Excepción de Admin: cerró el turno ${shift.code} abierto por ${ownerId || "sin titular"}.`,
+      );
+    }
     this.persist();
     return { shift, expectedCents };
   }

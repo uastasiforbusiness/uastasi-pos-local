@@ -71,8 +71,8 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 ## 7.1 Riesgos abiertos (deuda)
 
 - **Datos:** los cambios del store aún pueden dejar v2 desactualizado. El dinero del blob y la UI ya se persiste y consume en centavos enteros (`moneyVersion: 2`, F2-16). La idempotencia no cubre todos los comandos críticos (F2-07).
-- **Cobros:** el reparto mixto exige importe exacto. El servidor no recibe efectivo entregado ni calcula vuelto. Un desglose inválido no persiste la venta, pero el checkout legado marca la orden como pagada en memoria antes de validar el desglose (F2-17).
-- **Permisos de caja:** la matriz comprueba roles, no la titularidad del turno. `LocalPosStore.closeShift` acepta a cualquier cajero activo cuando hay un turno abierto, aunque lo haya abierto otro cajero (F2-18).
+- **Cobros:** CERRADO en F2-17. El cobro valida desglose exacto, métodos activos, importes positivos y efectivo entregado ≥ asignado antes de mutar orden, delivery, venta, stock o caja; persiste `cash_assigned_cents` y `cash_tendered_cents` en `sales` y expone el vuelto en centavos. El checkout legado ya no marca la orden como pagada antes de validar. Pendiente menor: la UI de cobro aún no captura el efectivo entregado (el ingreso tRPC quedó congelado en F2-17; el dominio acepta `cashTenderedCents`).
+- **Permisos de caja:** CERRADO en F2-18. `RN-CAJ-07`: solo el titular del turno (`shifts.opened_by`) puede cerrarlo; otro cajero recibe `SHIFT_NOT_OWNER` (`FORBIDDEN`); Admin puede cerrar uno ajeno con auditoría `close_foreign`; un turno legacy sin titular solo lo cierra Admin. Aplicado en `caja/service.ts`, `LocalPosStore.closeShift` y el guard `canCloseShift` de `middlewares/permissions.ts`.
 - **Windows:** queda por confirmar el instalador, el foco de la ventana, el diálogo nativo de puerto ocupado y la reconexión desde un navegador real. Consulta [el checklist operativo](architecture-local.md#21-checklist-manual-f2-14f2-15-electron-puerto-y-red).
 
 ## 8. Higiene de plantilla (F0-01)

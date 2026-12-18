@@ -10,7 +10,7 @@ import {
   type Permission,
   type Role,
 } from "../modules/acceso/service";
-import { guardPermission, requirePermission, roleCan } from "./permissions";
+import { canCloseShift, guardPermission, requirePermission, roleCan } from "./permissions";
 import { toTrpcError } from "../trpc/errors";
 
 const MATRIX: Record<Role, readonly Permission[]> = {
@@ -125,5 +125,17 @@ describe("guard de permisos (F0-05, RT-18)", () => {
     ).toThrow(AccessError);
     expect(roleCan("courier", "delivery.operate")).toBe(true);
     expect(roleCan("courier", "pos.operate")).toBe(false);
+  });
+
+  it("politica de titularidad del turno (F2-18): cajero solo el propio, Admin cualquiera", () => {
+    const owner = { id: "e-cash-1", role: "cashier" as const };
+    const other = { id: "e-cash-2", role: "cashier" as const };
+    const admin = { id: "e-admin", role: "admin" as const };
+    expect(canCloseShift(owner, "e-cash-1")).toBe(true);
+    expect(canCloseShift(other, "e-cash-1")).toBe(false);
+    expect(canCloseShift(admin, "e-cash-1")).toBe(true);
+    expect(canCloseShift(admin, "e-admin")).toBe(true);
+    expect(canCloseShift(other, "")).toBe(false);
+    expect(canCloseShift(admin, "")).toBe(true);
   });
 });

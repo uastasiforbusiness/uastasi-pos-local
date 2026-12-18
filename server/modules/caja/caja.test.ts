@@ -151,3 +151,99 @@ describe("módulo Caja (F2-05)", () => {
     expect(listCashMovements(client.connection, shift.id).map(row => row.amountCents)).toEqual([1_234]);
   });
 });
+
+function addEmployee(client: PosDbClient, id: string, name: string, role: string): void {
+  client.connection
+    .prepare(
+      `INSERT INTO employees (id, name, role, pin_hash, created_at, updated_at)
+       VALUES (?, ?, ?, 'scrypt2:x:y', ?, ?)`,
+    )
+    .run(id, name, role, T1, T1);
+}
+
+const CASHIER_1 = { ...CONTEXT, actorId: "emp-cash-1", actorName: "Caja Uno", actorRole: "cashier" as const };
+const CASHIER_2 = { ...CONTEXT, actorId: "emp-cash-2", actorName: "Caja Dos", actorRole: "cashier" as const };
+const ADMIN = { ...CONTEXT, actorId: "emp-admin", actorName: "Admin", actorRole: "admin" as const };
+
+function auditActions(client: PosDbClient, entityId?: string): Array<{ action: string; new_value: string | null; reason: string | null }> {
+  const sql = entityId
+    ? "SELECT action, new_value, reason FROM audit_log WHERE module = 'caja' AND entity_id = ? ORDER BY rowid"
+    : "SELECT action, new_value, reason FROM audit_log WHERE module = 'caja' ORDER BY rowid";
+  return (entityId
+    ? client.connection.prepare(sql).all(entityId)
+    : client.connection.prepare(sql).all()) as Array<{ action: string; new_value: string | null; reason: string | null }>;
+}
+
+describe("titularidad del turno (F2-18)", () => {
+  it("el cajero titular cierra su propio turno", () => {
+    const client = createClient();
+    addEmployee(client, "emp-cash-1", "Caja Uno", "cashier");
+    const shift = client.withTransaction(tx => openShift(tx, CASHIER_1, { openingFloatCents: 0 }));
+    const closed = client.withTransaction(tx =>
+      closeShift(tx, { ...CASHIER_1, updatedAt: T3 }, { countedCashCents: 0 }),
+    );
+    expect(closed.shift.status).toBe("closed");
+    expect(auditActions(client, shift.id).map(row => row.action)).toEqual(["open", "close"]);
+  });
+
+  it("un cajero no puede cerrar el turno de otro (SHIFT_NOT_OWNER)", () => {
+    const client = createClient();
+    addEmployee(client, "emp-cash-1", "Caja Uno", "cashier");
+    addEmployee(client, "emp-cash-2", "Caja Dos", "cashier");
+    const shift = client.withTransaction(tx => openShift(tx, CASHIER_1, { openingFloatCents: 0 }));
+
+    expect(() =>
+      client.withTransaction(tx =>
+        closeShift(tx, { ...CASHIER_2, updatedAt: T3 }, { countedCashCents: 0 }),
+      ),
+    ).toThrowError(/SHIFT_NOT_OWNER/);
+    expect(getOpenShift(client.connection)?.id).toBe(shift.id);
+    expect(auditActions(client, shift.id).map(row => row.action)).toEqual(["open"]);
+  });
+
+  it("Admin cierra el turno de un cajero y deja auditoría de la excepción", () => {
+    const client = createClient();
+    addEmployee(client, "emp-cash-1", "Caja Uno", "cashier");
+    const shift = client.withTransaction(tx => openShift(tx, CASHIER_1, { openingFloatCents: 0 }));
+
+    const result = client.withTransaction(tx =>
+      closeShift(tx, { ...ADMIN, updatedAt: T3 }, { countedCashCents: 0 }),
+    );
+    expect(result.shift.status).toBe("closed");
+    expect(getOpenShift(client.connection)).toBeNull();
+    const rows = auditActions(client, shift.id);
+    expect(rows.map(row => row.action)).toEqual(["open", "close", "close_foreign"]);
+    const foreign = rows.find(row => row.action === "close_foreign")!;
+    expect(foreign.reason).toBe("Excepción de Admin: cierre de turno ajeno");
+    expect(JSON.parse(foreign.new_value ?? "{}")).toMatchObject({
+      closed_by: "emp-admin",
+      actor_role: "admin",
+      owner_id: "emp-cash-1",
+    });
+  });
+
+  it("turno legacy sin titular: solo Admin puede cerrarlo y queda auditado", () => {
+    const client = createClient();
+    addEmployee(client, "emp-cash-1", "Caja Uno", "cashier");
+    const shift = client.withTransaction(tx => openShift(tx, CASHIER_1, { openingFloatCents: 0 }));
+    // Simula un turno legacy sin titular (la FK impide dejarlo vacío en operación normal).
+    client.connection.exec("PRAGMA foreign_keys = OFF");
+    client.connection.prepare("UPDATE shifts SET opened_by = '' WHERE id = ?").run(shift.id);
+    client.connection.exec("PRAGMA foreign_keys = ON");
+
+    expect(() =>
+      client.withTransaction(tx =>
+        closeShift(tx, { ...CASHIER_1, updatedAt: T3 }, { countedCashCents: 0 }),
+      ),
+    ).toThrowError(/SHIFT_NOT_OWNER/);
+    expect(getOpenShift(client.connection)?.id).toBe(shift.id);
+
+    const result = client.withTransaction(tx =>
+      closeShift(tx, { ...ADMIN, updatedAt: T3 }, { countedCashCents: 0 }),
+    );
+    expect(result.shift.status).toBe("closed");
+    const foreign = auditActions(client, shift.id).find(row => row.action === "close_foreign");
+    expect(foreign).toBeTruthy();
+    expect(JSON.parse(foreign!.new_value ?? "{}")).toMatchObject({ owner_id: null, closed_by: "emp-admin" });
+  });
+});

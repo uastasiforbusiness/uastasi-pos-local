@@ -18,8 +18,10 @@ import type {
   CashMovement,
   CashMovementType,
   EventEnvelope,
+  Role,
   Shift,
 } from "../../../shared/types";
+import { canCloseShift } from "../../middlewares/permissions";
 import { createAuditService } from "../auditoria/service";
 import { countOpenOrders } from "../comandas/service";
 import { cashSalesBetween } from "../ventas/service";
@@ -31,7 +33,8 @@ export type CajaErrorCode =
   | "INVALID_INPUT"
   | "NOT_FOUND"
   | "CONFLICT"
-  | "PENDING_ORDERS_EXIST";
+  | "PENDING_ORDERS_EXIST"
+  | "SHIFT_NOT_OWNER";
 
 export class CajaError extends Error {
   constructor(
@@ -47,6 +50,8 @@ export class CajaError extends Error {
 export type CajaMutationContext = {
   actorId: string;
   actorName: string;
+  /** Rol del actor para la politica de titularidad del turno (RN-CAJ-07). */
+  actorRole?: Role;
   updatedAt?: string;
   commandId?: string | null;
   deviceId?: string | null;
@@ -274,6 +279,18 @@ export function closeShift(
   const repo = new CajaRepo(tx.connection);
   const shift = repo.getOpenShift();
   if (!shift) throw new CajaError("CONFLICT", "No hay una caja abierta.");
+  // F2-18: politica de titularidad del turno (RN-CAJ-07). Fail-closed sin rol.
+  const ownerId = typeof shift.opened_by === "string" ? shift.opened_by.trim() : "";
+  const canClose = context.actorRole
+    ? canCloseShift({ id: context.actorId, role: context.actorRole }, ownerId)
+    : ownerId.length > 0 && ownerId === context.actorId;
+  if (!canClose) {
+    throw new CajaError(
+      "SHIFT_NOT_OWNER",
+      "Solo el titular del turno o un administrador puede cerrarlo. ",
+    );
+  }
+  const closesForeignShift = ownerId !== context.actorId;
   if (countOpenOrders(tx.connection) > 0) {
     throw new CajaError("PENDING_ORDERS_EXIST", "Hay comandas abiertas sin cobrar.");
   }
@@ -313,6 +330,26 @@ export function closeShift(
     },
     commandId: context.commandId,
   });
+  if (closesForeignShift) {
+    // Excepcion de Admin (o turno legacy sin titular): queda auditada con detalle.
+    auditFor(tx, context).record({
+      module: "caja",
+      entity: "shift",
+      entityId: shift.id,
+      action: "close_foreign",
+      previousValue: { status: "open", opened_by: ownerId || null },
+      newValue: {
+        status: "closed",
+        closed_by: context.actorId,
+        actor_role: context.actorRole ?? null,
+        owner_id: ownerId || null,
+        counted_cash_cents: countedCents,
+        difference_cents: differenceCents,
+      },
+      reason: "Excepción de Admin: cierre de turno ajeno",
+      commandId: context.commandId,
+    });
+  }
   (options.events ?? new CajaEventEmitter()).shiftClosed({
     ...envelope(context, repo.nextSequence("event")),
     shiftId: shift.id,
