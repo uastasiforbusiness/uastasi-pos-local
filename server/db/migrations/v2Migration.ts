@@ -8,10 +8,12 @@
  * arranque con `MIGRATION_FAILED`.
  */
 
+import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, resolve } from "node:path";
 import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite";
+import type { SqliteDb } from "../sqlite";
 import { applyCoreSchema } from "../migrations";
 import { releaseSharedDatabase, type PosDbClient } from "../client";
 import { createAuditService } from "../../modules/auditoria/service";
@@ -29,14 +31,53 @@ export type MigrationStatus =
   | "migrated"
   | "already_completed"
   | "no_legacy_state"
-  | "corrupt";
+  | "corrupt"
+  | "not_ready"
+  | "diverged";
 
 export type MigrationResult = {
   status: MigrationStatus;
   backupPath?: string;
   quarantinePath?: string;
   completedAt?: string;
+  payloadSha256?: string;
+  migratedSha256?: string;
 };
+
+export type MigrationHealth = {
+  status: MigrationStatus;
+  diverged: boolean;
+  payloadSha256: string | null;
+  migratedSha256: string | null;
+  detectedAt: string | null;
+};
+
+/** Último estado de migración observado por el proceso (lo expone `system.health`). */
+let currentMigrationHealth: MigrationHealth = {
+  status: "no_legacy_state",
+  diverged: false,
+  payloadSha256: null,
+  migratedSha256: null,
+  detectedAt: null,
+};
+
+export function getMigrationHealth(): MigrationHealth {
+  return { ...currentMigrationHealth };
+}
+
+function recordMigrationHealth(status: MigrationStatus, extra: Partial<MigrationHealth> = {}): void {
+  currentMigrationHealth = {
+    status,
+    diverged: status === "diverged",
+    payloadSha256: extra.payloadSha256 ?? null,
+    migratedSha256: extra.migratedSha256 ?? null,
+    detectedAt: extra.detectedAt ?? null,
+  };
+}
+
+export function sha256Hex(value: string): string {
+  return createHash("sha256").update(value, "utf8").digest("hex");
+}
 
 export class MigrationError extends Error {
   readonly code = MIGRATION_ERROR_CODE;
@@ -65,17 +106,43 @@ function readLegacyPayload(client: PosDbClient): string | null {
   return typeof row?.payload === "string" ? row.payload : null;
 }
 
-function readCompletedAt(client: PosDbClient): string | null {
+function readJsonSetting(client: PosDbClient, key: string): unknown {
   const row = client.connection
-    .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
-    .get() as { value?: string } | undefined;
+    .prepare("SELECT value FROM settings WHERE key = ?")
+    .get(key) as { value?: string } | undefined;
   if (!row?.value) return null;
   try {
-    const parsed = JSON.parse(row.value) as unknown;
-    return typeof parsed === "string" && parsed.length > 0 ? parsed : null;
+    return JSON.parse(row.value) as unknown;
   } catch {
     return null;
   }
+}
+
+function readCompletedAt(client: PosDbClient): string | null {
+  const parsed = readJsonSetting(client, "migration.v2_completed_at");
+  return typeof parsed === "string" && parsed.length > 0 ? parsed : null;
+}
+
+function readPayloadHash(client: PosDbClient): string | null {
+  const parsed = readJsonSetting(client, "migration.v2_payload_sha256");
+  return typeof parsed === "string" && /^[0-9a-f]{64}$/.test(parsed) ? parsed : null;
+}
+
+function upsertMigrationSetting(
+  db: SqliteDb,
+  key: string,
+  value: unknown,
+  timestamp: string,
+): void {
+  db.prepare(
+    `INSERT INTO settings (key, value, category, updated_by, updated_at)
+     VALUES (?, ?, 'migration', 'legacy', ?)
+     ON CONFLICT(key) DO UPDATE SET
+       value = excluded.value,
+       category = excluded.category,
+       updated_by = excluded.updated_by,
+       updated_at = excluded.updated_at`,
+  ).run(key, JSON.stringify(value), timestamp);
 }
 
 function backupDirectory(dbPath: string): string {
@@ -188,29 +255,103 @@ function quarantineCorruptState(
 
 /**
  * Ejecuta la migración v1→v2 sobre la conexión compartida del servidor.
- * Devuelve sin efectos si la migración ya se completó o no hay blob v1.
+ *
+ * - Si ya existe `migration.v2_completed_at`, compara el SHA-256 del blob actual con
+ *   el registrado en `migration.v2_payload_sha256`. Si difiere devuelve `diverged`
+ *   sin borrar ni re-migrar: el cutover se hace con `scripts/remigrate-v2.mjs`.
+ * - Si el blob es una instalación demo sin activar (`settings.setupCompleted=false`)
+ *   devuelve `not_ready` sin respaldo, sin marcador y sin poblar v2.
  */
 export function migrateV1ToV2(client: PosDbClient): MigrationResult {
   applyCoreSchema(client.connection);
-  if (readCompletedAt(client)) return { status: "already_completed" };
 
   const payload = readLegacyPayload(client);
-  if (payload === null) return { status: "no_legacy_state" };
+  const completedAt = readCompletedAt(client);
+  if (completedAt) {
+    const migratedSha = readPayloadHash(client);
+    if (payload !== null && migratedSha) {
+      const currentSha = sha256Hex(payload);
+      if (currentSha !== migratedSha) {
+        const detectedAt = new Date().toISOString();
+        recordMigrationHealth("diverged", {
+          payloadSha256: currentSha,
+          migratedSha256: migratedSha,
+          detectedAt,
+        });
+        console.warn(
+          `[migración v1→v2] DIVERGENCIA detectada: el blob pos_state cambió después de migrar ` +
+            `(migrado=${migratedSha}, actual=${currentSha}). Las tablas v2 están congeladas y no ` +
+            `reflejan las mutaciones nuevas. Detén el servidor y ejecuta scripts/remigrate-v2.mjs ` +
+            `para hacer el cutover. No se borró nada automáticamente.`,
+        );
+        try {
+          const last = client.connection
+            .prepare(
+              "SELECT detail FROM audit_log WHERE action = 'migration_diverged' ORDER BY rowid DESC LIMIT 1",
+            )
+            .get() as { detail?: string | null } | undefined;
+          if (!last?.detail?.includes(currentSha)) {
+            createAuditService(client.connection, {
+              actorId: "system",
+              actorName: "Migración v1→v2",
+            }).record({
+              module: "migration",
+              entity: "pos_state",
+              entityId: "1",
+              action: "migration_diverged",
+              detail:
+                `Divergencia v1/v2: blob actual ${currentSha} distinto al migrado ${migratedSha}. ` +
+                "No se borró ni re-migró; se requiere cutover con scripts/remigrate-v2.mjs.",
+              createdAt: detectedAt,
+            });
+          }
+        } catch {
+          // La auditoría de divergencia nunca debe impedir el arranque del restaurante.
+        }
+        return {
+          status: "diverged",
+          payloadSha256: currentSha,
+          migratedSha256: migratedSha,
+          completedAt,
+        };
+      }
+    }
+    recordMigrationHealth("already_completed", {
+      payloadSha256: payload !== null ? sha256Hex(payload) : null,
+      migratedSha256: migratedSha,
+      detectedAt: completedAt,
+    });
+    return { status: "already_completed" };
+  }
+
+  if (payload === null) {
+    recordMigrationHealth("no_legacy_state");
+    return { status: "no_legacy_state" };
+  }
 
   const timestamp = new Date().toISOString();
   let parsedPayload: unknown;
   try {
     parsedPayload = JSON.parse(payload);
   } catch {
+    recordMigrationHealth("corrupt");
     return quarantineCorruptState(client, payload, timestamp);
   }
 
   const validation = LegacyStateSchema.safeParse(parsedPayload);
   if (!validation.success) {
+    recordMigrationHealth("corrupt");
     return quarantineCorruptState(client, payload, timestamp);
   }
   const state = validation.data;
 
+  // Instalación fresca/demo sin activación: no congelar el seed demo en v2.
+  if (state.settings.setupCompleted === false) {
+    recordMigrationHealth("not_ready", { payloadSha256: sha256Hex(payload) });
+    return { status: "not_ready", payloadSha256: sha256Hex(payload) };
+  }
+
+  const payloadSha = sha256Hex(payload);
   const backupPath = createPreMigrationBackup(client, payload, timestamp);
   const directory = backupDirectory(client.path);
   const quarantinePath = resolve(
@@ -228,18 +369,10 @@ export function migrateV1ToV2(client: PosDbClient): MigrationResult {
       writeFileSync(quarantinePath, payload, "utf8");
       quarantineWritten = true;
 
-      tx.connection
-        .prepare(
-          `INSERT INTO settings (key, value, category, updated_by, updated_at)
-           VALUES ('migration.v2_completed_at', ?, 'migration', 'legacy', ?)
-           ON CONFLICT(key) DO UPDATE SET
-             value = excluded.value,
-             category = excluded.category,
-             updated_by = excluded.updated_by,
-             updated_at = excluded.updated_at`,
-        )
-        .run(JSON.stringify(timestamp), timestamp);
+      upsertMigrationSetting(tx.connection, "migration.v2_completed_at", timestamp, timestamp);
+      upsertMigrationSetting(tx.connection, "migration.v2_payload_sha256", payloadSha, timestamp);
 
+      const metadata = mapper.getAuditMetadata();
       createAuditService(tx.connection, {
         actorId: "legacy",
         actorName: "Migración v1→v2",
@@ -248,7 +381,14 @@ export function migrateV1ToV2(client: PosDbClient): MigrationResult {
         entity: "pos_state",
         entityId: "1",
         action: "migrate_v1_v2",
-        detail: "Migración v1→v2 completada con respaldo previo verificado.",
+        detail:
+          "Migración v1→v2 completada con respaldo previo verificado. " +
+          `hourly_rate_original=${JSON.stringify(metadata.hourlyRates)}. ` +
+          `created_by_unresolved=${metadata.unresolvedCreatedBy}. ` +
+          `created_by_ambiguous=${metadata.ambiguousCreatedBy}. ` +
+          `payload_sha256=${payloadSha}. ` +
+          "Notas: tax_rate_pct histórico usa la tasa vigente al migrar (v1 no guarda tasa por comanda); " +
+          "service_fee_cents=0 porque el fee va dentro del subtotal en v1.",
         createdAt: timestamp,
       });
     });
@@ -256,7 +396,18 @@ export function migrateV1ToV2(client: PosDbClient): MigrationResult {
     restoreBackupAndFail(client, backupPath, quarantinePath, quarantineWritten, error);
   }
 
-  return { status: "migrated", backupPath, quarantinePath, completedAt: timestamp };
+  recordMigrationHealth("migrated", {
+    payloadSha256: payloadSha,
+    migratedSha256: payloadSha,
+    detectedAt: timestamp,
+  });
+  return {
+    status: "migrated",
+    backupPath,
+    quarantinePath,
+    completedAt: timestamp,
+    payloadSha256: payloadSha,
+  };
 }
 
 export { LegacyStateSchema } from "./legacyV1Schema";

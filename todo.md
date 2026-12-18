@@ -37,9 +37,9 @@
 - [ ] **F2-09** Partir `Home.tsx` en vistas y quitar ticket HTML (`window.print()`)
 - [ ] **F2-10** Routers tRPC delgados + guard + auditoría + `system.health`
 - [ ] **F2-11** Aceptación F2: P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24
-- [ ] **F2-12** Endurecimiento post-auditoría de migración v1→v2: reconciliación de stock aditiva,
+- [x] **F2-12** Endurecimiento post-auditoría de migración v1→v2: reconciliación de stock aditiva,
   detección de divergencia + protocolo de cutover, no migrar seed demo, auditoría de atribución
-  (createdBy), check de pagos, seed de configuración en arranque fresco.
+  (createdBy), check de pagos, seed de configuración en arranque fresco — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 22 archivos / 250 pruebas verdes (9 pruebas nuevas en `server/db/v2Migration.test.ts`); `scripts/remigrate-v2.mjs` probado sobre base temporal; `docs/esquema-v2.md` §3 actualizado con el protocolo de cutover
 - [ ] **F2-13** Hotfixes P0 impresión: codepage real CP850/PC858/WPC1252 (acentos/ñ) +
   máscaras DLE EOT correctas con fixtures válidos (0x12).
 - [ ] **F2-14** Hotfixes P0 seguridad/infra: auth tRPC por token de sesión (no headers),

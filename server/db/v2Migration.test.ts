@@ -2,13 +2,16 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase, type PosDbClient } from "./client";
 import {
+  getMigrationHealth,
   MIGRATION_ERROR_CODE,
   migrateV1ToV2,
   MigrationError,
+  sha256Hex,
 } from "./migrations/v2Migration";
+import { remigrateV1ToV2 } from "./migrations/remigrateV2";
 import { LocalPosStore } from "../pos/store";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
@@ -747,5 +750,383 @@ describe("Migración automática v1→v2 (F2-02)", () => {
       .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
       .get() as { value: string };
     expect(JSON.parse(completed.value)).toBeTruthy();
+  });
+});
+
+describe("Endurecimiento post-auditoría v1→v2 (F2-12)", () => {
+  it("reconcilia un producto creado por UI con historial parcial (stock 7, ventas -3)", () => {
+    const blob = realisticLegacyBlob();
+    blob.products.push({
+      id: "prd-ui",
+      sku: "UI-001",
+      name: "Producto UI",
+      type: "sellable" as const,
+      category: "Platos fuertes",
+      price: 50,
+      cost: 20,
+      stock: 7,
+      minStock: 1,
+      station: "kitchen" as const,
+      active: true,
+      emoji: "🍟",
+      recipe: [],
+    });
+    blob.inventoryMovements.push({
+      id: "mov-ui-sale",
+      productId: "prd-ui",
+      productName: "Producto UI",
+      type: "sale",
+      qty: -3,
+      reason: "Orden enviada",
+      createdAt: "2026-12-18T10:10:00.000Z",
+      employeeId: "emp-cashier",
+      resultingStock: 7,
+    });
+    const { client } = createLegacyDatabase(blob);
+
+    const result = migrateV1ToV2(client);
+    expect(result.status).toBe("migrated");
+
+    const db = client.connection;
+    const view = db
+      .prepare("SELECT stock FROM v_product_stock WHERE product_id = 'prd-ui'")
+      .get() as { stock: number };
+    expect(Number(view.stock)).toBeCloseTo(7, 6);
+    const sum = db
+      .prepare("SELECT COALESCE(SUM(qty), 0) AS qty FROM inventory_movements WHERE product_id = 'prd-ui'")
+      .get() as { qty: number };
+    expect(Number(sum.qty)).toBeCloseTo(7, 6);
+    const adjustment = db
+      .prepare(
+        "SELECT type, qty, reason, employee_id, resulting_stock, created_at FROM inventory_movements WHERE product_id = 'prd-ui' AND type = 'adjustment'",
+      )
+      .get() as Record<string, unknown>;
+    expect(adjustment).toEqual({
+      type: "adjustment",
+      qty: 10,
+      reason: "Conciliación de migración v1→v2",
+      employee_id: "system",
+      resulting_stock: 10,
+      created_at: "2026-12-18T10:09:59.999Z",
+    });
+    // Debe ordenarse antes que el movimiento más antiguo.
+    const oldest = db
+      .prepare(
+        "SELECT created_at FROM inventory_movements WHERE product_id = 'prd-ui' ORDER BY created_at ASC LIMIT 1",
+      )
+      .get() as { created_at: string };
+    expect(oldest.created_at).toBe("2026-12-18T10:09:59.999Z");
+  });
+
+  it("inserta conciliación ante drift deliberado y pasa la verificación aditiva", () => {
+    const blob = realisticLegacyBlob();
+    // El último movimiento conserva resulting_stock=14 (= stock del blob), pero la suma
+    // con signo da 10 - 1 = 9; debe insertarse un ajuste de +5 antes del histórico.
+    const initMovement = blob.inventoryMovements.find(m => m.id === "mov-drink-init")!;
+    initMovement.qty = 10;
+    const { client } = createLegacyDatabase(blob);
+
+    expect(() => migrateV1ToV2(client)).not.toThrow();
+
+    const db = client.connection;
+    const sum = db
+      .prepare("SELECT COALESCE(SUM(qty), 0) AS qty FROM inventory_movements WHERE product_id = 'prd-drink'")
+      .get() as { qty: number };
+    expect(Number(sum.qty)).toBeCloseTo(14, 6);
+    const adjustment = db
+      .prepare(
+        "SELECT qty, reason, resulting_stock, created_at FROM inventory_movements WHERE product_id = 'prd-drink' AND type = 'adjustment'",
+      )
+      .get() as Record<string, unknown>;
+    expect(adjustment).toEqual({
+      qty: 5,
+      reason: "Conciliación de migración v1→v2",
+      resulting_stock: 5,
+      created_at: "2026-12-18T08:59:59.999Z",
+    });
+  });
+
+  it("migra empleados desactivados como active=0", () => {
+    const blob = realisticLegacyBlob();
+    blob.employees.push({
+      id: "emp-old",
+      name: "Cajero Antiguo",
+      role: "cashier" as const,
+      pinHash: "scrypt2:old:salt-hash",
+      active: false,
+      hourlyRate: 0,
+    });
+    const { client } = createLegacyDatabase(blob);
+
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const row = client.connection
+      .prepare("SELECT active FROM employees WHERE id = 'emp-old'")
+      .get() as { active: number };
+    expect(Number(row.active)).toBe(0);
+  });
+
+  it("resuelve createdBy duplicado/desconocido/renombrado de forma determinista y lo cuenta en auditoría", () => {
+    const blob = realisticLegacyBlob();
+    blob.employees.push(
+      {
+        id: "emp-zzz",
+        name: "Cajera Uno",
+        role: "cashier" as const,
+        pinHash: "scrypt2:zzz:salt-hash",
+        active: true,
+        hourlyRate: 6,
+      },
+      {
+        id: "emp-aaa",
+        name: "Cajera Uno",
+        role: "cashier" as const,
+        pinHash: "scrypt2:aaa:salt-hash",
+        active: true,
+        hourlyRate: 7,
+      },
+      {
+        id: "emp-inactive",
+        name: "Doble Nombre",
+        role: "cashier" as const,
+        pinHash: "scrypt2:inactivo:salt-hash",
+        active: false,
+        hourlyRate: 4,
+      },
+      {
+        id: "emp-active",
+        name: "DOBLE NOMBRE",
+        role: "cashier" as const,
+        pinHash: "scrypt2:activo:salt-hash",
+        active: true,
+        hourlyRate: 5,
+      },
+    );
+    const baseOrder = blob.orders[0]!;
+    blob.orders = [
+      { ...baseOrder, id: "ord-dup", code: "ORD-00001", createdBy: "Cajera Uno" },
+      { ...baseOrder, id: "ord-case", code: "ORD-00002", createdBy: "cajera uno" },
+      { ...baseOrder, id: "ord-inactive", code: "ORD-00003", createdBy: "Doble Nombre" },
+      { ...baseOrder, id: "ord-unknown", code: "ORD-00004", createdBy: "Empleado Renombrado" },
+    ];
+    blob.counters.order = 4;
+    const { client } = createLegacyDatabase(blob);
+
+    const result = migrateV1ToV2(client);
+    expect(result.status).toBe("migrated");
+    expect(result.payloadSha256).toBe(sha256Hex(JSON.stringify(blob)));
+
+    const db = client.connection;
+    const createdBy = (orderId: string) =>
+      (
+        db.prepare("SELECT created_by FROM orders WHERE id = ?").get(orderId) as {
+          created_by: string;
+        }
+      ).created_by;
+    expect(createdBy("ord-dup")).toBe("emp-aaa");
+    expect(createdBy("ord-case")).toBe("emp-aaa");
+    // Entre dos empleados con el mismo nombre, gana el activo aunque su id sea mayor.
+    expect(createdBy("ord-inactive")).toBe("emp-active");
+    // Nombre desconocido/renombrado cae al admin de respaldo.
+    expect(createdBy("ord-unknown")).toBe("emp-admin");
+
+    const audit = db
+      .prepare("SELECT detail FROM audit_log WHERE action = 'migrate_v1_v2'")
+      .get() as { detail: string };
+    expect(audit.detail).toContain("created_by_ambiguous=3");
+    expect(audit.detail).toContain("created_by_unresolved=1");
+    expect(audit.detail).toContain('"emp-aaa":7');
+    expect(audit.detail).toContain('"emp-zzz":6');
+    expect(audit.detail).toContain("tax_rate_pct histórico usa la tasa vigente");
+    expect(audit.detail).toContain("service_fee_cents=0");
+  });
+
+  it("cuadra pagos mixtos con centavos impares contra total_cents exacto", () => {
+    const blob = realisticLegacyBlob();
+    blob.sales[0]!.total = 100.01;
+    blob.sales[0]!.subtotal = 86.22;
+    blob.sales[0]!.tax = 13.79;
+    blob.sales[0]!.payments = [
+      { method: "cash", amount: 33.33, label: "Efectivo" },
+      { method: "card", amount: 33.33 },
+      { method: "transfer", amount: 33.35 },
+    ];
+    const { client } = createLegacyDatabase(blob);
+
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const row = client.connection
+      .prepare(
+        `SELECT s.total_cents AS total_cents,
+                (SELECT SUM(amount_cents) FROM sale_payments sp WHERE sp.sale_id = s.id) AS paid_cents
+         FROM sales s WHERE s.id = 'sale-1'`,
+      )
+      .get() as { total_cents: number; paid_cents: number };
+    expect(Number(row.total_cents)).toBe(10001);
+    expect(Number(row.paid_cents)).toBe(10001);
+  });
+
+  it("marca station_override cuando una categoría mezcla estaciones", () => {
+    const blob = realisticLegacyBlob();
+    blob.products.push({
+      id: "prd-snack",
+      sku: "SNK-001",
+      name: "Botana de cocina",
+      type: "sellable" as const,
+      category: "Bebidas",
+      price: 25,
+      cost: 8,
+      stock: 5,
+      minStock: 1,
+      station: "kitchen" as const,
+      active: true,
+      emoji: "🍿",
+      recipe: [],
+    });
+    const { client } = createLegacyDatabase(blob);
+
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const db = client.connection;
+    const category = db
+      .prepare("SELECT station FROM categories WHERE name = 'Bebidas'")
+      .get() as { station: string };
+    expect(category.station).toBe("bar");
+    const override = db
+      .prepare("SELECT station_override FROM products WHERE id = 'prd-snack'")
+      .get() as { station_override: string | null };
+    expect(override.station_override).toBe("kitchen");
+    const same = db
+      .prepare("SELECT station_override FROM products WHERE id = 'prd-drink'")
+      .get() as { station_override: string | null };
+    expect(same.station_override).toBeNull();
+  });
+
+  it("deja una instalación fresca en not_ready, sin respaldo ni marcador, con settings sembrados", () => {
+    const directory = createTempDirectory("uastasi-v2-fresh-");
+    const dbPath = join(directory, "pos.db");
+    const preparer = new DatabaseSync(dbPath);
+    const blob = realisticLegacyBlob();
+    blob.settings.setupCompleted = false;
+    const rawPayload = JSON.stringify(blob);
+    preparer.exec(
+      "CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)",
+    );
+    preparer
+      .prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?)")
+      .run(rawPayload, "2026-12-18T12:00:00.000Z");
+    preparer.close();
+
+    const previousPin = process.env.UASTASI_INITIAL_ADMIN_PIN;
+    process.env.UASTASI_INITIAL_ADMIN_PIN = previousPin || "1234";
+    try {
+      const store = new LocalPosStore(dbPath);
+      stores.push(store);
+      store.initialize();
+      const db = store.getDatabaseClient().connection;
+
+      // initializeConfiguration siembra los defaults (null), pero no se marca la migración.
+      const marker = db
+        .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+        .get() as { value: string };
+      expect(JSON.parse(marker.value)).toBeNull();
+      const hash = db
+        .prepare("SELECT value FROM settings WHERE key = 'migration.v2_payload_sha256'")
+        .get() as { value: string };
+      expect(JSON.parse(hash.value)).toBeNull();
+      expect(existsSync(join(directory, "backups"))).toBe(false);
+      expect(getMigrationHealth().status).toBe("not_ready");
+
+      const productCount = db.prepare("SELECT COUNT(*) AS count FROM products").get() as {
+        count: number;
+      };
+      expect(Number(productCount.count)).toBe(0);
+      const settingsCount = db.prepare("SELECT COUNT(*) AS count FROM settings").get() as {
+        count: number;
+      };
+      expect(Number(settingsCount.count)).toBeGreaterThan(0);
+      const flagsCount = db.prepare("SELECT COUNT(*) AS count FROM feature_flags").get() as {
+        count: number;
+      };
+      expect(Number(flagsCount.count)).toBeGreaterThan(0);
+      const profilesCount = db
+        .prepare("SELECT COUNT(*) AS count FROM business_profile")
+        .get() as { count: number };
+      expect(Number(profilesCount.count)).toBeGreaterThan(0);
+    } finally {
+      if (previousPin === undefined) delete process.env.UASTASI_INITIAL_ADMIN_PIN;
+      else process.env.UASTASI_INITIAL_ADMIN_PIN = previousPin;
+    }
+  });
+
+  it("detecta divergencia si el blob cambia tras migrar, audita y no borra v2", () => {
+    const blob = realisticLegacyBlob();
+    const { client } = createLegacyDatabase(blob);
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const changed = realisticLegacyBlob();
+      changed.settings.businessName = "La Recaída Bar Renovada";
+      client.connection
+        .prepare("UPDATE pos_state SET payload = ? WHERE id = 1")
+        .run(JSON.stringify(changed));
+
+      const second = migrateV1ToV2(client);
+      expect(second.status).toBe("diverged");
+      expect(second.payloadSha256).toBe(sha256Hex(JSON.stringify(changed)));
+      expect(warn).toHaveBeenCalled();
+      expect(getMigrationHealth().diverged).toBe(true);
+
+      const products = client.connection
+        .prepare("SELECT COUNT(*) AS count FROM products")
+        .get() as { count: number };
+      expect(Number(products.count)).toBe(5);
+      const divergedAudit = client.connection
+        .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'migration_diverged'")
+        .get() as { count: number };
+      expect(Number(divergedAudit.count)).toBe(1);
+      // El marcador y el hash no se tocan automáticamente.
+      const marker = client.connection
+        .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+        .get() as { value: string };
+      expect(JSON.parse(marker.value)).toBeTruthy();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it("remigrate-v2 deja v2 cuadrado tras cambiar el blob", () => {
+    const blob = realisticLegacyBlob();
+    const { client } = createLegacyDatabase(blob);
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+
+    const changed = realisticLegacyBlob();
+    changed.settings.businessName = "La Recaída Bar Renovada";
+    const pastel = changed.products.find(p => p.id === "prd-pastel")!;
+    pastel.stock = 9;
+    const changedPayload = JSON.stringify(changed);
+    client.connection
+      .prepare("UPDATE pos_state SET payload = ? WHERE id = 1")
+      .run(changedPayload);
+
+    const result = remigrateV1ToV2(client);
+    expect(result.migration.status).toBe("migrated");
+    expect(result.migration.payloadSha256).toBe(sha256Hex(changedPayload));
+
+    const db = client.connection;
+    const name = db
+      .prepare("SELECT value FROM settings WHERE key = 'business.name'")
+      .get() as { value: string };
+    expect(JSON.parse(name.value)).toBe("La Recaída Bar Renovada");
+    const stock = db
+      .prepare("SELECT stock FROM v_product_stock WHERE product_id = 'prd-pastel'")
+      .get() as { stock: number };
+    expect(Number(stock.stock)).toBe(9);
+    const sum = db
+      .prepare("SELECT COALESCE(SUM(qty), 0) AS qty FROM inventory_movements WHERE product_id = 'prd-pastel'")
+      .get() as { qty: number };
+    expect(Number(sum.qty)).toBe(9);
+    const storedHash = db
+      .prepare("SELECT value FROM settings WHERE key = 'migration.v2_payload_sha256'")
+      .get() as { value: string };
+    expect(JSON.parse(storedHash.value)).toBe(sha256Hex(changedPayload));
+    expect(migrateV1ToV2(client).status).toBe("already_completed");
   });
 });

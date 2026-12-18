@@ -64,6 +64,20 @@ function resolveEmployeeId(
   return candidate && ids.has(candidate) ? candidate : fallbackId;
 }
 
+/** Normaliza el nombre de actor legado para el desempate determinista (`createdBy`). */
+function normalizeActorName(name: string): string {
+  return name.trim().toLowerCase();
+}
+
+export type MigrationAuditMetadata = {
+  /** Tarifa horaria original del blob v1 por empleado (la columna v2 queda en 0 por decisión del piloto). */
+  hourlyRates: Record<string, number>;
+  /** Comandas cuyo `createdBy` no coincidió con ningún empleado (se usó el admin de respaldo). */
+  unresolvedCreatedBy: number;
+  /** Comandas cuyo `createdBy` coincidió con más de un empleado (se desempató de forma determinista). */
+  ambiguousCreatedBy: number;
+};
+
 export function verifyMigratedData(db: SqliteDb, state: LegacyState): void {
   const expectedSalesCents = state.sales.reduce((sum, sale) => sum + toCents(sale.total), 0);
   const salesRow = db
@@ -96,6 +110,42 @@ export function verifyMigratedData(db: SqliteDb, state: LegacyState): void {
     }
   }
 
+  // Verificación ADITIVA del ledger: la suma con signo de todos los movimientos debe
+  // igualar el stock del blob. Detecta descuadres que `v_product_stock` (último
+  // `resulting_stock`) enmascararía (p. ej. producto creado por UI sin movimiento inicial).
+  const movementRows = db
+    .prepare(
+      "SELECT product_id, COALESCE(SUM(qty), 0) AS qty FROM inventory_movements GROUP BY product_id",
+    )
+    .all() as Array<{ product_id: string; qty: number }>;
+  const movementSumByProduct = new Map(
+    movementRows.map(row => [row.product_id, Number(row.qty)]),
+  );
+  for (const product of state.products) {
+    const sumQty = movementSumByProduct.get(product.id) ?? 0;
+    if (Math.abs(sumQty - product.stock) > 1e-6) {
+      throw new Error(
+        `Verificación aditiva de stock falló para ${product.id}: SUM(qty)=${sumQty}, blob=${product.stock}.`,
+      );
+    }
+  }
+
+  // Cada venta debe tener su desglose de pagos completo en centavos exactos.
+  const paymentRows = db
+    .prepare(
+      `SELECT s.id AS sale_id, s.total_cents AS total_cents,
+              COALESCE((SELECT SUM(sp.amount_cents) FROM sale_payments sp WHERE sp.sale_id = s.id), 0) AS paid_cents
+       FROM sales s`,
+    )
+    .all() as Array<{ sale_id: string; total_cents: number; paid_cents: number }>;
+  for (const row of paymentRows) {
+    if (Number(row.paid_cents) !== Number(row.total_cents)) {
+      throw new Error(
+        `Verificación de pagos falló para ${row.sale_id}: sale_payments=${Number(row.paid_cents)}, total_cents=${Number(row.total_cents)}.`,
+      );
+    }
+  }
+
   const expectedSequences: Record<string, number> = {
     order: state.counters.order,
     delivery: state.counters.delivery,
@@ -122,7 +172,10 @@ export class LegacyV2Mapper {
   private profile: CanonicalProfile = "restaurante";
   private ivaRatePct = 16;
   private employeeIds = new Set<string>();
-  private employeeByName = new Map<string, string>();
+  private employeeCandidates = new Map<string, Array<{ id: string; active: boolean }>>();
+  private employeeHourlyRates: Record<string, number> = {};
+  private unresolvedCreatedBy = 0;
+  private ambiguousCreatedBy = 0;
   private fallbackEmployeeId = "";
   private productCategory = new Map<string, { categoryId: string; station: "kitchen" | "bar" }>();
   private tableIds = new Set<string>();
@@ -150,6 +203,15 @@ export class LegacyV2Mapper {
     this.mapAttendance();
     this.mapAuditLog();
     this.mapSequences();
+  }
+
+  /** Metadatos para el `detail` de auditoría de la migración (datos recuperables). */
+  getAuditMetadata(): MigrationAuditMetadata {
+    return {
+      hourlyRates: { ...this.employeeHourlyRates },
+      unresolvedCreatedBy: this.unresolvedCreatedBy,
+      ambiguousCreatedBy: this.ambiguousCreatedBy,
+    };
   }
 
   private seedBaseConfiguration(tx: PosTransaction): void {
@@ -267,6 +329,8 @@ export class LegacyV2Mapper {
        VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
     );
     for (const employee of this.state.employees) {
+      // `rate_cents_per_hour` se mantiene en 0 por decisión del coordinador; la tarifa
+      // original queda recuperable en el `detail` de la auditoría de migración.
       insert.run(
         employee.id,
         employee.name,
@@ -277,8 +341,11 @@ export class LegacyV2Mapper {
         this.timestamp,
       );
       this.employeeIds.add(employee.id);
-      this.employeeByName.set(employee.name, employee.id);
-      this.employeeByName.set(employee.name.toLowerCase(), employee.id);
+      this.employeeHourlyRates[employee.id] = employee.hourlyRate;
+      const normalized = normalizeActorName(employee.name);
+      const candidates = this.employeeCandidates.get(normalized) ?? [];
+      candidates.push({ id: employee.id, active: employee.active !== false });
+      this.employeeCandidates.set(normalized, candidates);
     }
     const admin = this.state.employees.find(employee => employee.role === "admin");
     this.fallbackEmployeeId = admin?.id ?? this.state.employees[0]!.id;
@@ -430,6 +497,9 @@ export class LegacyV2Mapper {
   }
 
   private mapSales(): void {
+    // Nota de auditoría: en v1 el fee de delivery va DENTRO del subtotal de la venta y
+    // no se guarda por separado, por eso `service_fee_cents` se migra en 0 (no se pierde
+    // dinero: ya está sumado en `subtotal_cents`/`total_cents`).
     const insertSale = this.db.prepare(
       `INSERT INTO sales
          (id, code, shift_id, subtotal_cents, tax_cents, total_cents, cost_cents,
@@ -490,11 +560,12 @@ export class LegacyV2Mapper {
   }
 
   private mapDeliveries(): void {
+    // v1 no guarda zonas: todo el delivery histórico se asigna a la zona General migrada.
     const insert = this.db.prepare(
       `INSERT INTO deliveries
          (id, code, type, customer_name, phone, address, zone_id, status, courier_id,
           fee_cents, promised_at, payment_status, payment_method, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, NULL, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, 'dz-general', ?, ?, ?, NULL, ?, ?, ?, ?)`,
     );
     for (const delivery of this.state.deliveries) {
       insert.run(
@@ -520,11 +591,18 @@ export class LegacyV2Mapper {
   }
 
   private resolveCreatedBy(createdBy: string): string {
-    return (
-      this.employeeByName.get(createdBy) ??
-      this.employeeByName.get(createdBy.toLowerCase()) ??
-      this.fallbackEmployeeId
+    const candidates = this.employeeCandidates.get(normalizeActorName(createdBy));
+    if (!candidates?.length) {
+      // Nombre desconocido o renombrado en v1: se atribuye al admin de respaldo y se cuenta.
+      this.unresolvedCreatedBy += 1;
+      return this.fallbackEmployeeId;
+    }
+    if (candidates.length > 1) this.ambiguousCreatedBy += 1;
+    // Desempate determinista: empleado activo primero, luego id lexicográfico menor.
+    const [chosen] = [...candidates].sort(
+      (a, b) => Number(b.active) - Number(a.active) || a.id.localeCompare(b.id),
     );
+    return chosen.id;
   }
 
   private mapOrders(): void {
@@ -585,6 +663,8 @@ export class LegacyV2Mapper {
         item.qty,
         toCents(item.price),
         toCents(item.cost),
+        // Nota de auditoría: v1 no guarda la tasa de IVA por comanda; el histórico
+        // usa la tasa vigente en settings al momento de migrar (`ivaRatePct`).
         this.ivaRatePct,
         order.station,
         item.note ?? null,
@@ -600,9 +680,12 @@ export class LegacyV2Mapper {
           employee_id, created_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
     );
-    const productsWithMovements = new Set(
-      this.state.inventoryMovements.map(movement => movement.productId),
-    );
+    const movementsByProduct = new Map<string, Array<{ movement: LegacyState["inventoryMovements"][number] }>>();
+    for (const movement of this.state.inventoryMovements) {
+      const list = movementsByProduct.get(movement.productId) ?? [];
+      list.push({ movement });
+      movementsByProduct.set(movement.productId, list);
+    }
     // Oldest first so `v_product_stock` (created_at DESC, rowid DESC) picks the latest result.
     const ordered = this.state.inventoryMovements
       .map((movement, index) => ({ movement, index }))
@@ -624,19 +707,51 @@ export class LegacyV2Mapper {
         movement.createdAt,
       );
     }
+
     for (const product of this.state.products) {
-      if (productsWithMovements.has(product.id) || product.stock <= 0) continue;
-      insert.run(
-        randomUUID(),
-        product.id,
-        product.name,
-        "in",
-        product.stock,
-        "Stock inicial",
-        product.stock,
-        "system",
-        this.timestamp,
-      );
+      const entries = movementsByProduct.get(product.id) ?? [];
+      if (entries.length === 0) {
+        if (product.stock <= 0) continue;
+        insert.run(
+          randomUUID(),
+          product.id,
+          product.name,
+          "in",
+          product.stock,
+          "Stock inicial",
+          product.stock,
+          "system",
+          this.timestamp,
+        );
+        continue;
+      }
+
+      // Reconciliación ADITIVA: si el historial de v1 no suma el stock actual (p. ej.
+      // producto creado por la UI con stock inicial sin movimiento), se inserta un
+      // ajuste fechado 1 ms ANTES del movimiento más antiguo para que el ledger
+      // reconstruya el stock correcto sin alterar `v_product_stock`.
+      const sumQty = entries.reduce((sum, { movement }) => sum + movement.qty, 0);
+      const drift = product.stock - sumQty;
+      if (Math.abs(drift) > 1e-6) {
+        const oldestCreatedAt = entries
+          .map(({ movement }) => movement.createdAt)
+          .sort((a, b) => a.localeCompare(b))[0]!;
+        const oldestMs = Date.parse(oldestCreatedAt);
+        const adjustmentAt = Number.isFinite(oldestMs)
+          ? new Date(oldestMs - 1).toISOString()
+          : "1970-01-01T00:00:00.000Z";
+        insert.run(
+          randomUUID(),
+          product.id,
+          product.name,
+          "adjustment",
+          drift,
+          "Conciliación de migración v1→v2",
+          product.stock - sumQty,
+          "system",
+          adjustmentAt,
+        );
+      }
     }
   }
 

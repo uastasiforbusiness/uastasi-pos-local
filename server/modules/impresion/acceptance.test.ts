@@ -404,7 +404,10 @@ describe("Aceptación F1 — P-18 test print", () => {
 
       // El servidor sigue respondiendo de inmediato tras el fallo de la impresora.
       const healthStartedAt = Date.now();
-      await expect(caller.system.health()).resolves.toEqual({ ok: true });
+      await expect(caller.system.health()).resolves.toMatchObject({
+        ok: true,
+        migration: { diverged: false },
+      });
       expect(Date.now() - healthStartedAt).toBeLessThan(500);
       await expect(caller.printers.list()).resolves.toHaveLength(2);
     } finally {

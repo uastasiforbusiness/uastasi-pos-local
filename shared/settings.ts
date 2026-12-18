@@ -137,6 +137,12 @@ export const OnboardingSettingsSchema = z.object({
 
 export const MigrationSettingsSchema = z.object({
   v2_completed_at: isoUtcSchema.nullable().default(null),
+  /** SHA-256 en hex del payload `pos_state` exacto que se migró (detección de divergencia). */
+  v2_payload_sha256: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/, "SHA-256 hex inválido.")
+    .nullable()
+    .default(null),
 });
 
 // --- Categoría `print` ------------------------------------------------------

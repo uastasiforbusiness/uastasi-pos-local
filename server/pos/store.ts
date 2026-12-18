@@ -15,6 +15,7 @@ import {
   DEFAULT_ACTIVE_PROFILE,
   getActiveProfile,
   getSetting,
+  initializeConfiguration,
   resolvePrinterRoute,
   resolveProfileFeatureFlags,
 } from "../modules/configuracion/service";
@@ -423,7 +424,6 @@ export class LocalPosStore {
     if (existsSync(this.legacyJsonPath)) this.audit("Sistema", "MIGRACIÓN", "Datos migrados desde el archivo JSON local a SQLite.");
     if (recoveredFromCorruptState) this.audit("Sistema", "RECUPERACIÓN", "El estado guardado estaba corrupto; se preservó en la carpeta recovered y se creó una base nueva.");
     this.persist();
-    migrateV1ToV2(this.client!);
   }
 
   private quarantineCorruptState(payload: string) {
@@ -450,6 +450,9 @@ export class LocalPosStore {
     this.client = openSharedDatabase(this.dataPath);
     this.client.connection.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
     applyCoreSchema(this.client.connection);
+    // Semilla de configuración en arranque fresco (settings/feature_flags/business_profile).
+    initializeConfiguration(this.client, { actorId: "system", actorName: "Sistema", updatedAt: now() });
+    // Única invocación de la migración v1→v2 en el arranque.
     migrateV1ToV2(this.client);
     this.printService = this.createPrintService(this.client.connection);
   }

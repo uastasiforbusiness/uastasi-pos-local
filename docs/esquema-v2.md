@@ -495,33 +495,45 @@ FROM tables t;
 Protocolo obligatorio (F2, `RN-BAK-04`, `ESP-CFG-24`):
 
 1. `PRAGMA wal_checkpoint(TRUNCATE)` y copia a `backups/pre-migration-<timestamp>.db`; verificar que el archivo copiado abre y contiene `pos_state`.
-2. Si `settings.migration.v2_completed_at` existe → saltar (idempotente).
-3. Leer `pos_state.payload` (JSON) y validar con Zod (`LegacyStateSchema`).
+2. Si `settings.migration.v2_completed_at` existe → comparar `sha256(pos_state.payload)` con `settings.migration.v2_payload_sha256`. Si coincide → saltar (`already_completed`, idempotente). Si difiere → estado `diverged`: **no** borrar ni re-migrar, `console.warn` claro, auditoría `action='migration_diverged'` y `system.health` reporta `migration.diverged=true`; el cutover se hace con `scripts/remigrate-v2.mjs` (ver protocolo abajo).
+3. Leer `pos_state.payload` (JSON) y validar con Zod (`LegacyStateSchema`). Si `settings.setupCompleted === false` (instalación fresca/demo sin activar) → estado `not_ready`: sin respaldo, sin marcador y sin poblar v2 (no se congela el seed demo).
 4. Insertar en una sola transacción `BEGIN IMMEDIATE`:
-   - `settings` desde `settings` (mapear `businessName`→`business.name`, `taxRate`→`tax.iva_rate` en puntos porcentuales, `lanAddress`→`network.host_ip`, `ticketDisclaimer`→`business.ticket_legend`, `setupCompleted`→`onboarding.completed_at`); `deliveryFee` global se migra como una fila de `delivery_zones` llamada `General` con `fee_cents = round(deliveryFee × 100)`.
+   - `settings` desde `settings` (mapear `businessName`→`business.name`, `taxRate`→`tax.iva_rate` en puntos porcentuales, `lanAddress`→`network.host_ip`, `ticketDisclaimer`→`business.ticket_legend`, `setupCompleted`→`onboarding.completed_at`); `deliveryFee` global se migra como una fila de `delivery_zones` llamada `General` con `fee_cents = round(deliveryFee × 100)`. En arranque fresco `initializeConfiguration` siembra primero los defaults de `settings`/`feature_flags`/`business_profile`.
    - `business_profile` activo: `restaurant`→`restaurante`, `cafe`→`cafeteria`, `bar`→`bar`, `taqueria`→`taqueria`.
    - `feature_flags` desde `settings.features`: `tables`→`tables.enabled`, `delivery`→`delivery.enabled`, `pickup`→`pickup.enabled`, `kitchenStation`→`kitchen.enabled`, `barStation`→`bar.enabled`; `kds.enabled=true`; `expo.enabled` según perfil.
-   - `employees` (pinHash→pin_hash, hourlyRate×100→rate_cents_per_hour).
-   - `categories` desde `products[].category` (estación = estación del primer producto de la categoría).
-   - `products` (type→flags, price×100→price_cents, cost×100→cost_cents, stock→movimiento inicial `in` en `inventory_movements` con `reason='Stock inicial'`, `resulting_stock` acumulado).
+   - `employees` (pinHash→pin_hash, `active=false`→`active=0`; `rate_cents_per_hour` queda en `0` por decisión del piloto y la tarifa original se guarda en el `detail` de auditoría).
+   - `categories` desde `products[].category` (estación = estación del primer producto de la categoría; `station_override` del producto si difiere).
+   - `products` (type→flags, price×100→price_cents, cost×100→cost_cents).
    - `recipes` desde `products[].recipe`.
    - `zones`/`tables` desde `tables[]` (agrupar por `zone`; `number` derivado del índice; `openedAt` no se migra: el estado se deriva de órdenes).
-   - `orders`/`order_items` desde `orders[]` (snapshot de precio/costo/IVA; `tax_rate_pct` = IVA vigente del blob; `station` de la orden; `status_seq=0`).
-   - `deliveries` desde `deliveries[]` (fee×100→fee_cents).
-   - `sales`/`sale_payments` desde `sales[]` (payments→sale_payments; `shift_id` se resuelve por ventana de turno si existe).
+   - `orders`/`order_items` desde `orders[]` (snapshot de precio/costo/IVA; `tax_rate_pct` = IVA vigente del blob porque v1 no guarda tasa por comanda; `station` de la orden; `status_seq=0`; `created_by` resuelto por nombre normalizado con desempate determinista: activo primero, luego id lexicográfico; los actores no resueltos/ambiguos se cuentan en el `detail` de auditoría).
+   - `deliveries` desde `deliveries[]` (fee×100→fee_cents; `zone_id='dz-general'` porque v1 no guarda zonas).
+   - `sales`/`sale_payments` desde `sales[]` (payments→sale_payments; `shift_id` se resuelve por ventana de turno si existe; `service_fee_cents=0` porque v1 incluye el fee dentro del subtotal).
    - `shifts`/`cash_movements` (amounts×100).
-   - `inventory_movements` desde `inventoryMovements[]` (qty, resultingStock, reason, createdAt).
+   - `inventory_movements` desde `inventoryMovements[]` (qty, resultingStock, reason, createdAt). Reconciliación aditiva: si para un producto con movimientos `|Σ qty − blob.stock| > 1e-6`, se inserta un movimiento `type='adjustment'`, `qty = stock − Σ qty`, `reason='Conciliación de migración v1→v2'`, `employee_id='system'`, `resulting_stock = stock − Σ qty` y `created_at` = 1 ms antes del movimiento más antiguo (ordena antes de todo el histórico). Sin movimientos y `stock > 0` → movimiento inicial `in` con `reason='Stock inicial'`.
    - `attendance` desde `attendance[]`.
    - `audit_log` desde `audit[]` (event→action, detail→detail, actor→actor_name; `actor_id='legacy'`).
    - `sequences` desde `counters` (`order`, `delivery`, `sale`, `shift`).
 5. Verificación de totales antes de `COMMIT`:
    - `SUM(sales.total_cents)` = `SUM(blob.sales.total × 100)` (tolerancia 0).
    - `COUNT(orders)` = `COUNT(blob.orders)`.
-   - Stock derivado por producto = `blob.products.stock` (para productos con `track_stock=1`; comparar con tolerancia `1e-6` porque insumos por peso pueden ser fraccionarios).
+   - Stock derivado por producto (`v_product_stock` = último `resulting_stock`) = `blob.products.stock` (tolerancia `1e-6`).
+   - Stock **aditivo** por producto: `|SUM(inventory_movements.qty) − blob.products.stock| <= 1e-6`.
+   - Pagos por venta: `SUM(sale_payments.amount_cents) = sales.total_cents` exacto.
    - `sequences` (`order`/`delivery`/`sale`/`shift`) = `blob.counters`; `event` queda en `0` hasta el primer evento.
 6. Si falla cualquier verificación → `ROLLBACK`, restaurar respaldo, devolver `MIGRATION_FAILED` y detener el arranque.
-7. Si pasa → escribir `settings.migration.v2_completed_at`, copiar el blob original a `backups/pos_state-v1-<timestamp>.json` y eliminar la fila `pos_state` (o dejarla marcada como migrada; nunca volver a leerla).
-8. Registrar auditoría `module='migration'`, `action='migrate_v1_v2'`.
+7. Si pasa → escribir `settings.migration.v2_completed_at` y `settings.migration.v2_payload_sha256` (SHA-256 hex del payload exacto migrado), copiar el blob original a `backups/pos_state-v1-<timestamp>.json` y conservar la fila `pos_state` (el store legado la sigue escribiendo hasta F2 completo; su hash se vigila para detectar divergencia).
+8. Registrar auditoría `module='migration'`, `action='migrate_v1_v2'` con notas de tarifa IVA histórica, `service_fee_cents=0`, tarifas horarias originales y actores no resueltos/ambiguos.
+
+### 3.1 Protocolo de transición (divergencia v1/v2)
+
+Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden quedar congeladas y divergir del blob. Nunca se borra ni se re-migra automáticamente en el arranque:
+
+1. Al arrancar, `migrateV1ToV2` detecta la divergencia por SHA-256 → `status='diverged'`, `console.warn`, auditoría `migration_diverged` y `system.health.migration.diverged=true`.
+2. **Detener el servidor** (nada debe escribir `pos_state` durante el cutover).
+3. Ejecutar `node scripts/remigrate-v2.mjs [ruta-a-la-base.db]`. El script verifica que exista el blob, limpia las tablas de dominio v2 en orden seguro por FKs, borra `migration.v2_completed_at` y `migration.v2_payload_sha256`, y re-ejecuta `migrateV1ToV2` con respaldo previo verificado (`backups/pre-migration-*.db`).
+4. Arrancar el servidor y confirmar `system.health.migration.status` distinto de `diverged` y `v2_completed_at`/`v2_payload_sha256` actualizados.
+5. Si la re-migración falla, restaurar el respaldo previo o el `pre-migration-*.db` y reportar `MIGRATION_FAILED`.
 
 **Nota de moneda:** el blob v1 guarda precios como números decimales sin moneda. Para el piloto se interpretan como MXN y se multiplican por 100 con redondeo `half-up` (`shared/money.ts`). Documentar esta decisión en el acta de migración.
 
