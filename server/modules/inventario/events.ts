@@ -23,3 +23,17 @@ export type InventarioEvent = {
   type: typeof InventarioEvents.LowStock;
   payload: InventoryLowStockPayload;
 };
+
+export type InventarioEventListener = (event: InventarioEvent) => void;
+
+/**
+ * Emisor tipado del módulo. El servicio solo lo invoca; los consumidores se
+ * conectan por listener (el outbox/gateway es de Tiempo Real, F2-08).
+ */
+export class InventarioEventEmitter {
+  constructor(private readonly listener?: InventarioEventListener) {}
+
+  lowStock(payload: InventoryLowStockPayload): void {
+    this.listener?.({ type: InventarioEvents.LowStock, payload });
+  }
+}
