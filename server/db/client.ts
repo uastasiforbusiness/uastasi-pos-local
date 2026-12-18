@@ -78,6 +78,39 @@ function configureConnection(connection: NodeDatabaseSync): void {
   connection.exec("PRAGMA busy_timeout = 5000;");
 }
 
+let sharedClient: PosDbClient | null = null;
+let sharedPath = "";
+
+/**
+ * Instancia SQLite única del proceso (F1-07): `LocalPosStore` y los
+ * adaptadores tRPC/runtime de impresión comparten la misma conexión para
+ * evitar locks entre el worker de fondo y las consultas administrativas.
+ */
+export function openSharedDatabase(databasePath?: string): PosDbClient {
+  const resolved = resolveDatabasePath(databasePath);
+  if (sharedClient && !sharedClient.isClosed && sharedPath === resolved) return sharedClient;
+  const client = openDatabase(resolved);
+  sharedClient = client;
+  sharedPath = resolved;
+  return client;
+}
+
+/** Desregistra la conexión compartida sin cerrarla (el dueño decide el cierre). */
+export function releaseSharedDatabase(client: PosDbClient): void {
+  if (sharedClient === client) {
+    sharedClient = null;
+    sharedPath = "";
+  }
+}
+
+/** Cierra y descarta la conexión compartida (pruebas / apagado). */
+export function resetSharedDatabase(): void {
+  const client = sharedClient;
+  sharedClient = null;
+  sharedPath = "";
+  if (client && !client.isClosed) client.close();
+}
+
 export function openDatabase(databasePath?: string): PosDbClient {
   const pathToOpen = resolveDatabasePath(databasePath);
   if (pathToOpen !== ":memory:") mkdirSync(dirname(pathToOpen), { recursive: true });

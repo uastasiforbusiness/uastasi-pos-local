@@ -20,9 +20,9 @@
 - [x] **F1-02** Encoder ESC/POS, codepages (`PC858`/`CP850`/`WPC1252`) y comandos + tests de bytes ✅ 17 dic 2026: `server/modules/impresion/escpos/` con 11 pruebas de bytes (golden por comando, `PC858→19`/`CP850→2`/`WPC1252→16`, Latin-1 nunca UTF-8)
 - [x] **F1-03** Worker serializado por IP, backoff 5/15/60/300 s, `dead_letter` y fallback de un nivel ✅ 17 dic 2026: `worker.ts` + `health.ts` con 8 + 9 pruebas; secuencia exacta de backoff verificada; fallback único con banner `⚠ FALLBACK` (bytes `! FALLBACK` por codepage) y payload original verificado end-to-end; sin fallback de fallback
 - [x] **F1-04** Plantillas: comanda delta, anulación, expo, venta, delivery/pickup y test print + golden tests ✅ 17 dic 2026: `server/modules/impresion/templates/` con 15 golden tests (6 plantillas, comanda sin precios, leyenda no fiscal, delivery con hora prometida y conteo, reimpresión marcada)
-- [ ] **F1-05** Integración transaccional en Comandas/Ventas/Caja (jobs + pulso de cajón) y eventos
-- [ ] **F1-06** tRPC de impresoras/rutas/cola + UI Settings sección 7 + test print y reimpresión auditada
-- [ ] **F1-07** Aceptación F1: P-06, P-18, P-25 + runbook de impresión
+- [x] **F1-05** Integración transaccional en Comandas/Ventas/Caja (jobs + pulso de cajón) y eventos ✅ 17 dic 2026: `store.ts` encola `order_delta`/`expo_ticket`/`void_ticket`/`sale_ticket`/`delivery_ticket` en la transacción y pulso de cajón en efectivo; pruebas de `store.test.ts` (5 de impresión) y suite completa verdes (20 archivos / 232 pruebas)
+- [x] **F1-06** tRPC de impresoras/rutas/cola + UI Settings sección 7 + test print y reimpresión auditada ✅ 17 dic 2026: routers `printers`/`printerRoutes`/`printJobs` con guard admin e idempotencia; UI `PrintersSectionConnected` sección 7; `server/trpc/routers/printers.test.ts` (6 pruebas) y `client/src/pages/Settings/` verificados; suite completa verde (20 archivos / 232 pruebas)
+- [x] **F1-07** Aceptación F1: P-06, P-18, P-25 + runbook de impresión ✅ 17 dic 2026: `LocalPosStore`, tRPC y `printRuntime` comparten conexión SQLite/eventos (worker de fondo arranca en servidor); `server/modules/impresion/acceptance.test.ts` (5 pruebas: P-06 reconexión, P-06 fallback, P-18 online/offline, P-25 reimpresión auditada y runtime compartido) verde; `docs/runbook-impresion.md` creado; `tsc --noEmit`, `vitest run` (20 archivos / 232 pruebas), `vite build`, `node --check desktop/main.cjs` y `node scripts/check-sqlite.mjs` verdes
 
 ## F2 — Datos v2 y modularización
 

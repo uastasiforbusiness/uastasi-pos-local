@@ -1,8 +1,14 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { openDatabase, type PosDbClient, type PosTransaction } from "../db/client";
+import {
+  openSharedDatabase,
+  releaseSharedDatabase,
+  type PosDbClient,
+  type PosTransaction,
+} from "../db/client";
 import { applyCoreSchema } from "../db/migrations";
+import { disposePrintRuntime } from "../trpc/printRuntime";
 import {
   ConfiguracionError,
   DEFAULT_ACTIVE_PROFILE,
@@ -376,9 +382,19 @@ export class LocalPosStore {
   }
 
   close() {
-    this.client?.close();
+    const client = this.client;
     this.client = null;
     this.printService = null;
+    if (!client) return;
+    disposePrintRuntime(client);
+    releaseSharedDatabase(client);
+    if (!client.isClosed) client.close();
+  }
+
+  /** Conexión SQLite compartida con tRPC y el worker de impresión (F1-07). */
+  getDatabaseClient(): PosDbClient {
+    if (!this.client) throw new Error("La base local todavía no está disponible.");
+    return this.client;
   }
 
   /** Gateway de tiempo real: Socket.io se suscribe a `print:jobUpdated` / `printer:statusChanged` (`RN-RT-03`). */
@@ -429,7 +445,7 @@ export class LocalPosStore {
   }
 
   private openDatabase() {
-    this.client = openDatabase(this.dataPath);
+    this.client = openSharedDatabase(this.dataPath);
     this.client.connection.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
     applyCoreSchema(this.client.connection);
     this.printService = this.createPrintService(this.client.connection);
@@ -578,8 +594,14 @@ export class LocalPosStore {
     if (!safeFileName.endsWith(".db") || safeFileName !== fileName) throw new Error("El respaldo seleccionado no es válido.");
     const backupPath = resolve(dirname(this.dataPath), "backups", safeFileName);
     if (!existsSync(backupPath)) throw new Error("El respaldo ya no está disponible.");
-    this.client?.close();
+    const previous = this.client;
     this.client = null;
+    this.printService = null;
+    if (previous) {
+      disposePrintRuntime(previous);
+      releaseSharedDatabase(previous);
+      if (!previous.isClosed) previous.close();
+    }
     copyFileSync(backupPath, this.dataPath);
     this.openDatabase();
     const saved = this.client!.connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;

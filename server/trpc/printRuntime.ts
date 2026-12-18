@@ -20,8 +20,8 @@ import {
 } from "../modules/impresion/service";
 import { PrintEvents } from "../modules/impresion/events";
 import { PrinterHealthMonitor } from "../modules/impresion/health";
-import { PrintJobsRepo } from "../modules/impresion/repo";
-import { createTcpSocketFactory } from "../modules/impresion/tcp";
+import { PrintJobsRepo, type Clock } from "../modules/impresion/repo";
+import { createTcpSocketFactory, type SocketFactory } from "../modules/impresion/tcp";
 import {
   JOB_STATUSES,
   type JobStatus,
@@ -49,6 +49,14 @@ export type PrintRuntime = {
   probeTcp(ip: string, port: number, timeoutMs?: number): Promise<boolean>;
 };
 
+/** Inyectables de composición/pruebas; en producción se usan los defaults. */
+export type PrintRuntimeOptions = {
+  events?: PrintEvents;
+  connect?: SocketFactory;
+  clock?: Clock;
+  backoffMs?: number[];
+};
+
 const runtimes = new WeakMap<SqliteDb, PrintRuntime>();
 
 /** Comprueba TCP:9100 con timeout corto; no envía bytes de documento. */
@@ -73,7 +81,10 @@ export function probeTcpReachable(ip: string, port: number, timeoutMs = 400): Pr
   });
 }
 
-export function getPrintRuntime(client: PosDbClient): PrintRuntime {
+export function getPrintRuntime(
+  client: PosDbClient,
+  options: PrintRuntimeOptions = {},
+): PrintRuntime {
   const db = client.connection;
   const cached = runtimes.get(db);
   if (cached) return cached;
@@ -81,14 +92,22 @@ export function getPrintRuntime(client: PosDbClient): PrintRuntime {
   ensureAuditSchema(db);
   const repo = new PrintJobsRepo(
     db as unknown as ConstructorParameters<typeof PrintJobsRepo>[0],
+    options.clock,
   );
   repo.ensureSchema();
 
   const printers = createSqlitePrinterRegistry(db);
-  const events = new PrintEvents();
-  const connect = createTcpSocketFactory();
+  const events = options.events ?? new PrintEvents();
+  const connect = options.connect ?? createTcpSocketFactory();
   const health = new PrinterHealthMonitor({ connect });
-  const worker = new PrintWorker({ repo, printers, events, connect });
+  const worker = new PrintWorker({
+    repo,
+    printers,
+    events,
+    connect,
+    clock: options.clock,
+    backoffMs: options.backoffMs,
+  });
 
   const serviceFor = (actor: RuntimeActor): PrintService => {
     const audit: AuditWriter = {

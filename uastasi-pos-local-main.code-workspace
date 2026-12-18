@@ -1,0 +1,20 @@
+{
+	"folders": [
+		{
+			"path": "."
+		},
+		{
+			"path": "../wt-impresion"
+		},
+		{
+			"path": "../wt-shared"
+		},
+		{
+			"path": "../wt-ui"
+		},
+		{
+			"path": "../wt-f0-ui"
+		}
+	],
+	"settings": {}
+}

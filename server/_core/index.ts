@@ -9,6 +9,7 @@ import { createContext } from "./trpc";
 import { serveStatic } from "./static";
 import { LocalPosStore } from "../pos/store";
 import { registerPosSocket } from "../pos/socketServer";
+import { getPrintRuntime } from "../trpc/printRuntime";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -34,6 +35,8 @@ export async function startServer() {
   const server = createServer(app);
   const posStore = new LocalPosStore();
   posStore.initialize();
+  // Worker ESC/POS de fondo sobre la misma conexión SQLite y bus de eventos que el POS.
+  getPrintRuntime(posStore.getDatabaseClient(), { events: posStore.getPrintEvents() });
   const io = new SocketIOServer(server, { cors: { origin: true, methods: ["GET", "POST"] } });
   registerPosSocket(io, posStore);
   // Configure body parser with larger size limit for file uploads

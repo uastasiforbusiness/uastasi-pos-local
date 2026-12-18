@@ -12,7 +12,11 @@ import { initTRPC, type TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { z } from "zod";
 
-import { openDatabase, resolveDatabasePath, type PosDbClient } from "../db/client";
+import {
+  openSharedDatabase,
+  resetSharedDatabase,
+  type PosDbClient,
+} from "../db/client";
 import { applyCoreSchema } from "../db/migrations";
 import { createAuditService } from "../modules/auditoria/service";
 import { isRole, type Actor, type Role } from "../modules/acceso/service";
@@ -46,24 +50,15 @@ export type ResolvedTrpcContext = TrpcContext & {
   ip: string | null;
 };
 
-let sharedClient: PosDbClient | null = null;
-let sharedPath = "";
-
-/** Cliente SQLite del proceso para peticiones tRPC reales. */
+/** Cliente SQLite del proceso para peticiones tRPC reales (compartido con `LocalPosStore`). */
 export function getSharedDatabase(): PosDbClient {
-  const path = resolveDatabasePath();
-  if (sharedClient && !sharedClient.isClosed && sharedPath === path) return sharedClient;
-  const client = openDatabase(path);
+  const client = openSharedDatabase();
   applyCoreSchema(client.connection);
-  sharedClient = client;
-  sharedPath = path;
   return client;
 }
 
 export function resetSharedDatabaseForTests(): void {
-  if (sharedClient && !sharedClient.isClosed) sharedClient.close();
-  sharedClient = null;
-  sharedPath = "";
+  resetSharedDatabase();
 }
 
 function resolveDatabase(ctx: TrpcContext): PosDbClient {
