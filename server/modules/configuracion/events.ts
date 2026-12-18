@@ -26,10 +26,16 @@ export type SettingUpdatedPayload = EventEnvelope & {
 export type FeatureFlagsUpdatedPayload = EventEnvelope & {
   profileId: BusinessProfile;
   flags: Record<string, boolean>;
+  /** Solo los flags cuyo valor efectivo cambió (`from` → `to`). */
+  flags_diff: Record<string, { from: boolean; to: boolean }>;
+  actor_id: string;
 };
 
 export type ProfileChangedPayload = EventEnvelope & {
   newProfileId: BusinessProfile;
+  from: BusinessProfile | null;
+  to: BusinessProfile;
+  actor_id: string;
 };
 
 export type PrinterUpdatedAction = "create" | "update" | "deactivate";
@@ -61,31 +67,49 @@ export type ConfiguracionEvent =
 
 export type ConfiguracionEventListener = (event: ConfiguracionEvent) => void;
 
+const globalListeners = new Set<ConfiguracionEventListener>();
+
+/**
+ * Suscribe el adaptador de Tiempo Real (Socket.io) a los eventos del módulo.
+ * El servicio sigue sin conocer Socket.io; el composition root conecta ambos.
+ */
+export function subscribeConfiguracionEvents(listener: ConfiguracionEventListener): () => void {
+  globalListeners.add(listener);
+  return () => {
+    globalListeners.delete(listener);
+  };
+}
+
 /** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
 export class ConfiguracionEventEmitter {
   constructor(private readonly listener?: ConfiguracionEventListener) {}
 
+  private dispatch(event: ConfiguracionEvent): void {
+    this.listener?.(event);
+    for (const listener of Array.from(globalListeners)) listener(event);
+  }
+
   settingUpdated(payload: SettingUpdatedPayload): void {
-    this.listener?.({ type: ConfiguracionEvents.SettingUpdated, payload });
+    this.dispatch({ type: ConfiguracionEvents.SettingUpdated, payload });
   }
 
   featureFlagsUpdated(payload: FeatureFlagsUpdatedPayload): void {
-    this.listener?.({ type: ConfiguracionEvents.FeatureFlagsUpdated, payload });
+    this.dispatch({ type: ConfiguracionEvents.FeatureFlagsUpdated, payload });
   }
 
   profileChanged(payload: ProfileChangedPayload): void {
-    this.listener?.({ type: ConfiguracionEvents.ProfileChanged, payload });
+    this.dispatch({ type: ConfiguracionEvents.ProfileChanged, payload });
   }
 
   printersUpdated(payload: PrintersUpdatedPayload): void {
-    this.listener?.({ type: ConfiguracionEvents.PrintersUpdated, payload });
+    this.dispatch({ type: ConfiguracionEvents.PrintersUpdated, payload });
   }
 
   onboardingStatusChanged(payload: OnboardingStatusChangedPayload): void {
-    this.listener?.({ type: ConfiguracionEvents.OnboardingStatusChanged, payload });
+    this.dispatch({ type: ConfiguracionEvents.OnboardingStatusChanged, payload });
   }
 
   onboardingCompleted(payload: OnboardingCompletedPayload): void {
-    this.listener?.({ type: ConfiguracionEvents.OnboardingCompleted, payload });
+    this.dispatch({ type: ConfiguracionEvents.OnboardingCompleted, payload });
   }
 }

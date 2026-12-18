@@ -67,6 +67,26 @@ const featureFlagValidateSchema = z.object({
   enabled: z.unknown(),
 });
 
+const profileFlagsSchema = z
+  .array(
+    z.object({
+      key: z.string().trim().min(1),
+      enabled: z.boolean(),
+    }),
+  )
+  .optional();
+
+const profileValidateSchema = z.object({
+  profileId: z.string().trim().min(1, "profileId es obligatorio"),
+  flags: profileFlagsSchema,
+});
+
+const profileConfigureSchema = z.object({
+  commandId: commandIdSchema,
+  profileId: z.string().trim().min(1, "profileId es obligatorio"),
+  flags: z.array(z.object({ key: z.string().trim().min(1), enabled: z.boolean() })),
+});
+
 const onboardingStepSchema = z.object({
   commandId: commandIdSchema,
   stepId: z.number().int().min(1).max(7),
@@ -117,6 +137,14 @@ export const businessRouter = router({
       configuracionService.listBusinessProfiles(ctx.db.connection),
     ),
 
+    state: adminQuery(emptySchema, ({ ctx }) =>
+      configuracionService.getProfileSectionState(ctx.db.connection),
+    ),
+
+    validate: adminQuery(profileValidateSchema, ({ ctx, input }) =>
+      configuracionService.validateProfileConfig(ctx.db.connection, input),
+    ),
+
     set: adminMutation(profileSetSchema, ({ ctx, input }) => {
       runMutation(
         ctx,
@@ -129,6 +157,21 @@ export const businessRouter = router({
           }),
       );
       return { ok: true as const };
+    }),
+
+    configure: adminMutation(profileConfigureSchema, ({ ctx, input }) => {
+      const result = runMutation(
+        ctx,
+        input,
+        { module: "settings", entity: "business_profile", entityId: input.profileId },
+        tx =>
+          configuracionService.configureProfile(tx, {
+            ...mutationContext(ctx, input.commandId),
+            profileId: input.profileId,
+            flags: input.flags,
+          }),
+      );
+      return { ok: true as const, ...result };
     }),
   }),
 

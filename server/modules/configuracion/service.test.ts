@@ -86,11 +86,14 @@ describe("configuración base (F0-07)", () => {
     const client = createClient();
 
     for (const profile of BUSINESS_PROFILES) {
-      expect(resolveProfileFeatureFlags(client.connection, profile)).toEqual(
-        DEFAULT_FEATURE_FLAGS[profile],
-      );
+      const expected = { ...DEFAULT_FEATURE_FLAGS[profile] };
+      // D-05: perfil bar arranca con override aprobado de cocina activa.
+      if (profile === "bar") expected["kitchen.enabled"] = true;
+      expect(resolveProfileFeatureFlags(client.connection, profile)).toEqual(expected);
     }
-    expect(resolveProfileFeatureFlags(client.connection, "bar")["kitchen.enabled"]).toBe(false);
+    expect(
+      listFeatureFlags(client.connection, "bar").find(flag => flag.key === "kitchen.enabled"),
+    ).toMatchObject({ enabled: true, isOverride: true });
     expect(resolveProfileFeatureFlags(client.connection, "taqueria")["bar.enabled"]).toBe(false);
     expect(resolveProfileFeatureFlags(client.connection, "restaurante")["expo.enabled"]).toBe(true);
   });
@@ -210,9 +213,12 @@ describe("configuración base (F0-07)", () => {
 
   it("mantiene un solo perfil activo y audita el cambio", () => {
     const client = createClient();
-    // P-23: perfil bar con barra activa exige impresora de barra.
+    // P-23: perfil bar con barra y cocina (override D-05) exige ambas impresoras.
     client.withTransaction(tx =>
       createPrinter(tx, { ...CONTEXT, name: "Barra", ipAddress: "192.168.1.52", station: "bar", codepage: "PC858" }),
+    );
+    client.withTransaction(tx =>
+      createPrinter(tx, { ...CONTEXT, name: "Cocina", ipAddress: "192.168.1.53", station: "kitchen", codepage: "PC858" }),
     );
 
     const baseline = auditCount(client);

@@ -1,5 +1,6 @@
 import { useMemo } from "react";
 import { trpc } from "@/lib/trpc";
+import { FEATURE_FLAG_LABELS, type FeatureFlagKey } from "@shared/feature-flags";
 
 import type { CommandContext, SettingsAction, SettingsMutation } from "./contracts";
 import type { SettingsSectionAdapters } from "./index";
@@ -11,6 +12,12 @@ import type {
   PrinterRow,
   PrintersSectionProps,
 } from "./sections/PrintersSection";
+import type {
+  FeatureSetting,
+  ProfileCoherence,
+  ProfileForm,
+  ProfileSectionProps,
+} from "./sections/ProfileSection";
 
 /**
  * Adaptadores provisionales para el shell administrativo.
@@ -308,6 +315,122 @@ const ONBOARDING_UI: Record<
   7: { title: "Test print exitoso o modo Solo KDS aceptado", description: "Job test_print en done o bypass auditado de admin.", targetSection: "printers" },
 };
 
+const FEATURE_DESCRIPTIONS: Record<FeatureFlagKey, string> = {
+  "kitchen.enabled": "Comandas de cocina: activa la estación y su impresora o KDS.",
+  "bar.enabled": "Comandas de barra: activa la estación y su impresora o KDS.",
+  "delivery.enabled": "Pedidos a domicilio con clientes y repartidores.",
+  "pickup.enabled": "Pedidos para recoger en el local.",
+  "tables.enabled": "Salón con mesas y zonas configurables.",
+  "expo.enabled": "Ticket consolidado de expeditor cuando `print.expo_always` está activo.",
+  "kds.enabled": "Pantallas KDS para cocina y barra.",
+};
+
+const PROFILE_DESCRIPTIONS: Record<string, string> = {
+  restaurante: "Mesas, cocina, barra, delivery, retiro y expo.",
+  bar: "Barra activa; cocina opcional por override (La Recaída: cocina y barra activas).",
+  taqueria: "Cocina rápida con delivery y retiro, sin mesas.",
+  cafeteria: "Cocina, barra, mesas, delivery, retiro y expo.",
+};
+
+const EMPTY_COHERENCE: ProfileCoherence = { valid: true, status: "coherente", errors: [] };
+
+function buildProfileFeatures(
+  entries: Array<{
+    key: FeatureFlagKey;
+    enabled: boolean;
+    isOverride: boolean;
+    defaultEnabled: boolean;
+  }>,
+): FeatureSetting[] {
+  return entries.map(entry => ({
+    key: entry.key,
+    label: FEATURE_FLAG_LABELS[entry.key] ?? entry.key,
+    description: FEATURE_DESCRIPTIONS[entry.key] ?? "",
+    enabled: entry.enabled,
+    isOverride: entry.isOverride,
+    defaultEnabled: entry.defaultEnabled,
+  }));
+}
+
+/**
+ * Adaptador tRPC de la sección 2 (`docs/modulo-configuracion.md` §8.2).
+ *
+ * El estado, los defaults, el indicador `heredado/override` y la validación de
+ * coherencia los calcula el servidor; la UI solo edita el borrador y envía el
+ * comando con `commandId` (`RT-13`).
+ */
+export function useTrpcProfileAdapter(): ProfileSectionProps {
+  const utils = trpc.useUtils();
+  const stateQuery = trpc.business.profile.state.useQuery(undefined, {
+    refetchInterval: 30_000,
+    retry: false,
+  });
+  const configure = trpc.business.profile.configure.useMutation();
+
+  const data = useMemo<ProfileSectionProps["data"]>(() => {
+    const state = stateQuery.data;
+    if (!state) {
+      return {
+        form: { profileId: "", features: [] },
+        profiles: [],
+        warnings: [],
+        coherence: EMPTY_COHERENCE,
+        featuresByProfile: {},
+      };
+    }
+    const featuresByProfile: Record<string, FeatureSetting[]> = {};
+    for (const profile of state.profiles) {
+      featuresByProfile[profile.id] = buildProfileFeatures(state.flagsByProfile[profile.id] ?? []);
+    }
+    const active = state.activeProfileId;
+    return {
+      form: {
+        profileId: active,
+        features: (featuresByProfile[active] ?? []).map(feature => ({ ...feature })),
+      },
+      profiles: state.profiles.map(profile => ({
+        id: profile.id,
+        name: profile.name,
+        description: PROFILE_DESCRIPTIONS[profile.id] ?? "",
+      })),
+      warnings: state.coherence.valid ? [] : state.coherence.errors,
+      coherence: state.coherence,
+      featuresByProfile,
+    };
+  }, [stateQuery.data]);
+
+  const refresh = async () => {
+    await Promise.all([
+      utils.business.profile.state.invalidate(),
+      utils.business.profile.list.invalidate(),
+      utils.business.featureFlags.list.invalidate(),
+      utils.business.onboarding.status.invalidate(),
+    ]);
+  };
+
+  const validate = async (draft: ProfileForm): Promise<ProfileCoherence> =>
+    utils.business.profile.validate.fetch({
+      profileId: draft.profileId,
+      flags: draft.features.map(feature => ({ key: feature.key, enabled: feature.enabled })),
+    });
+
+  return {
+    data,
+    isLoading: stateQuery.isLoading,
+    isSaving: configure.isPending,
+    error: stateQuery.error?.message ?? configure.error?.message ?? null,
+    onValidate: validate,
+    onSave: async (draft, context) => {
+      await configure.mutateAsync({
+        commandId: context.commandId,
+        profileId: draft.profileId,
+        flags: draft.features.map(feature => ({ key: feature.key, enabled: feature.enabled })),
+      });
+      await refresh();
+    },
+  };
+}
+
 /**
  * Adaptador tRPC de la sección `onboarding` (F3-05).
  * La UI presenta el checklist calculado por el servidor y envía comandos;
@@ -364,15 +487,17 @@ export function useTrpcOnboardingAdapter(): SettingsSectionAdapters["onboarding"
 
 /** Hook compuesto para conectar secciones reales sin tocar los demás stubs. */
 export function useTrpcSettingsAdapters(): SettingsSectionAdapters {
+  const profile = useTrpcProfileAdapter();
   const printers = useTrpcPrintersAdapter();
   const onboarding = useTrpcOnboardingAdapter();
   return useMemo(
     () => ({
       ...createStubSettingsAdapters(),
+      profile,
       printers,
       onboarding,
     }),
-    [printers, onboarding],
+    [profile, printers, onboarding],
   );
 }
 
@@ -396,6 +521,8 @@ export function createStubSettingsAdapters(): SettingsSectionAdapters {
         form: { profileId: "", features: [] },
         profiles: [],
         warnings: [],
+        coherence: EMPTY_COHERENCE,
+        featuresByProfile: {},
       },
       onSave: stubMutation("Perfil y módulos activos"),
     },

@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
@@ -24,6 +25,8 @@ export interface FeatureSetting {
   description: string;
   enabled: boolean;
   isOverride: boolean;
+  /** Default del perfil según el servidor; usado al volver a heredar. */
+  defaultEnabled: boolean;
 }
 
 export interface ProfileForm {
@@ -31,20 +34,73 @@ export interface ProfileForm {
   features: FeatureSetting[];
 }
 
+export interface ProfileCoherence {
+  valid: boolean;
+  status: "coherente" | "incoherente";
+  errors: string[];
+}
+
 export interface ProfileSectionProps extends SectionState {
   data: {
     form: ProfileForm;
     profiles: ProfileOption[];
     warnings: string[];
+    coherence: ProfileCoherence;
+    featuresByProfile?: Record<string, FeatureSetting[]>;
   };
   onSave: SettingsMutation<ProfileForm>;
+  /** Valida el borrador en servidor sin escribir (coherencia antes de guardar). */
+  onValidate?: (form: ProfileForm) => Promise<ProfileCoherence>;
 }
 
-export function ProfileSection({ data, onSave, isSaving, ...state }: ProfileSectionProps) {
-  const form = useSectionForm(data.form, onSave, {
+export function ProfileSection({ data, onSave, onValidate, isSaving, ...state }: ProfileSectionProps) {
+  const [validation, setValidation] = useState<ProfileCoherence | null>(null);
+  const [validating, setValidating] = useState(false);
+
+  async function guardedSave(draft: ProfileForm, context: { commandId: string }) {
+    if (onValidate) {
+      const result = await onValidate(draft);
+      setValidation(result);
+      if (!result.valid) throw new Error(result.errors.join(" "));
+    }
+    await onSave(draft, context);
+  }
+
+  const form = useSectionForm(data.form, guardedSave, {
     successMessage: "Perfil y módulos guardados.",
     externalPending: isSaving,
   });
+
+  useEffect(() => {
+    if (!onValidate) {
+      setValidation(null);
+      setValidating(false);
+      return;
+    }
+    let cancelled = false;
+    setValidating(true);
+    const timer = setTimeout(() => {
+      onValidate(form.draft)
+        .then(result => {
+          if (cancelled) return;
+          setValidation(result);
+          setValidating(false);
+        })
+        .catch(error => {
+          if (cancelled) return;
+          setValidation({
+            valid: false,
+            status: "incoherente",
+            errors: [error instanceof Error ? error.message : "No se pudo validar la coherencia."],
+          });
+          setValidating(false);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [form.draft, onValidate]);
 
   function updateFeature(key: string, patch: Partial<FeatureSetting>) {
     form.update({
@@ -54,19 +110,41 @@ export function ProfileSection({ data, onSave, isSaving, ...state }: ProfileSect
     });
   }
 
+  function selectProfile(profileId: string) {
+    const features = data.featuresByProfile?.[profileId];
+    form.update(features ? { profileId, features: features.map(feature => ({ ...feature })) } : { profileId });
+  }
+
+  const effectiveCoherence = validation ?? data.coherence;
+  const errors = Array.from(new Set([
+    ...data.warnings,
+    ...(effectiveCoherence.valid ? [] : effectiveCoherence.errors),
+  ]));
+  const coherenceLabel = validating
+    ? "Validando…"
+    : effectiveCoherence.valid
+      ? "Coherente"
+      : "Incoherente";
+
   return (
     <SectionShell
       title="Perfil y módulos activos"
-      description="Selecciona el perfil y administra overrides explícitos. Las compatibilidades y comandas pendientes se validan en servidor."
+      description="Selecciona el perfil y administra overrides explícitos. Las compatibilidades y comandas pendientes se validan en servidor antes de guardar."
       {...state}
+      actions={
+        <StatusBadge
+          label={coherenceLabel}
+          tone={validating ? "neutral" : effectiveCoherence.valid ? "success" : "danger"}
+        />
+      }
     >
-      {data.warnings.length > 0 ? (
-        <Alert className="border-amber-200 bg-amber-50 text-amber-950">
+      {errors.length > 0 ? (
+        <Alert variant="destructive" className="border-[var(--rose)] bg-white">
           <AlertTriangle aria-hidden="true" />
-          <AlertTitle>Revisa la configuración antes de guardar</AlertTitle>
+          <AlertTitle>Configuración incoherente: no se puede guardar</AlertTitle>
           <AlertDescription>
             <ul className="list-disc space-y-1 pl-5">
-              {data.warnings.map(warning => <li key={warning}>{warning}</li>)}
+              {errors.map(error => <li key={error}>{error}</li>)}
             </ul>
           </AlertDescription>
         </Alert>
@@ -76,7 +154,7 @@ export function ProfileSection({ data, onSave, isSaving, ...state }: ProfileSect
           <RadioGroup
             aria-label="Perfil de negocio"
             value={form.draft.profileId}
-            onValueChange={profileId => form.update({ profileId })}
+            onValueChange={selectProfile}
             className="grid gap-3 sm:grid-cols-2"
           >
             {data.profiles.map(profile => (
@@ -94,20 +172,42 @@ export function ProfileSection({ data, onSave, isSaving, ...state }: ProfileSect
             ))}
           </RadioGroup>
         </Panel>
-        <Panel title="Módulos" description="Heredar devuelve el control al perfil; el servidor devuelve el valor efectivo actualizado.">
+        <Panel
+          title="Módulos"
+          description="Heredar devuelve el control al perfil; el servidor recalcula el valor efectivo y bloquea combinaciones incoherentes."
+          actions={
+            <StatusBadge
+              label={coherenceLabel}
+              tone={validating ? "neutral" : effectiveCoherence.valid ? "success" : "danger"}
+            />
+          }
+        >
           <div className="divide-y divide-[var(--line)]">
             {form.draft.features.map(feature => (
               <div key={feature.key} className="flex flex-col gap-4 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <Label htmlFor={`feature-${feature.key}`} className="font-medium text-[var(--ink)]">{feature.label}</Label>
-                    <StatusBadge label={feature.isOverride ? "Override manual" : "Heredado"} tone={feature.isOverride ? "info" : "neutral"} />
+                    <StatusBadge
+                      label={feature.isOverride ? "Override" : "Heredado"}
+                      tone={feature.isOverride ? "info" : "neutral"}
+                    />
                   </div>
                   <p className="mt-1 text-xs leading-5 text-[var(--muted)]">{feature.description}</p>
                 </div>
                 <div className="flex items-center gap-3">
                   {feature.isOverride ? (
-                    <Button type="button" variant="ghost" size="sm" onClick={() => updateFeature(feature.key, { isOverride: false })}>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      onClick={() =>
+                        updateFeature(feature.key, {
+                          enabled: feature.defaultEnabled ?? feature.enabled,
+                          isOverride: false,
+                        })
+                      }
+                    >
                       Heredar del perfil
                     </Button>
                   ) : null}
@@ -122,7 +222,13 @@ export function ProfileSection({ data, onSave, isSaving, ...state }: ProfileSect
             ))}
           </div>
         </Panel>
-        <SaveBar dirty={form.dirty} disabled={!form.isValid || data.warnings.length > 0} isSaving={form.pending} error={form.error} onReset={form.reset} />
+        <SaveBar
+          dirty={form.dirty}
+          disabled={!form.isValid || errors.length > 0 || validating}
+          isSaving={form.pending}
+          error={form.error}
+          onReset={form.reset}
+        />
       </form>
     </SectionShell>
   );

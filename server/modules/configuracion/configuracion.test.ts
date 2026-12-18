@@ -55,7 +55,7 @@ describe("módulo Configuración (F2-06)", () => {
         "kds.enabled": true,
       },
       bar: {
-        "kitchen.enabled": false,
+        "kitchen.enabled": true,
         "bar.enabled": true,
         "delivery.enabled": false,
         "pickup.enabled": false,

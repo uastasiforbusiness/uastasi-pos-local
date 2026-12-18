@@ -34,7 +34,7 @@ import {
 } from "../../../shared/settings";
 import { createAuditService } from "../auditoria/service";
 import { listCategories, listProducts } from "../catalogo/service";
-import { listOrders } from "../comandas/service";
+import { countOpenOrders, listOrders } from "../comandas/service";
 import { listDeliveryZones } from "../delivery/service";
 import { hasSuccessfulTestPrint } from "../impresion/service";
 import { listTables, listZones } from "../mesas/service";
@@ -52,6 +52,26 @@ export const BUSINESS_PROFILE_NAMES: Record<BusinessProfile, string> = {
   taqueria: "Taquería",
   cafeteria: "Cafetería",
 };
+
+/**
+ * Override aprobado para La Recaída Bar (D-05, RN-CFG-03): perfil `bar` con
+ * cocina y barra activas. Solo `kitchen.enabled` difiere del default y queda
+ * con `is_override=1`; `bar.enabled=true` ya es default del perfil.
+ */
+export const LA_RECAIDA_PROFILE_OVERRIDES: Partial<Record<BusinessProfile, Partial<FeatureFlagMap>>> = {
+  bar: {
+    "kitchen.enabled": true,
+    "bar.enabled": true,
+  },
+};
+
+/** Valor inicial de un flag al sembrar: default del perfil + override La Recaída. */
+function seededFeatureFlag(profile: BusinessProfile, key: FeatureFlagKey): { enabled: boolean; isOverride: boolean } {
+  const defaultEnabled = getDefaultFeatureFlag(profile, key);
+  const override = LA_RECAIDA_PROFILE_OVERRIDES[profile]?.[key];
+  const enabled = override ?? defaultEnabled;
+  return { enabled, isOverride: enabled !== defaultEnabled };
+}
 
 export type ConfigErrorCode =
   | "INVALID_INPUT"
@@ -183,11 +203,12 @@ export function seedConfiguration(
   for (const profile of BUSINESS_PROFILES) {
     for (const key of FEATURE_FLAG_KEYS) {
       if (repo.getFeatureFlag(key, profile)) continue;
+      const seeded = seededFeatureFlag(profile, key);
       repo.upsertFeatureFlag({
         key,
         profile_id: profile,
-        enabled: getDefaultFeatureFlag(profile, key) ? 1 : 0,
-        is_override: 0,
+        enabled: seeded.enabled ? 1 : 0,
+        is_override: seeded.isOverride ? 1 : 0,
         updated_by: context.actorId,
         updated_at: updatedAt,
       });
@@ -416,6 +437,14 @@ export function setActiveProfile(
     return { profileId: profileId.data, previousProfileId: previous, changed: false };
   }
 
+  // P-17 / RN-MES-02: no se cambia de perfil con comandas pendientes.
+  if (countOpenOrders(tx.connection) > 0) {
+    throw new ConfiguracionError(
+      "PENDING_ORDERS_EXIST",
+      "Cierra o cobra las comandas pendientes antes de cambiar el perfil de negocio.",
+    );
+  }
+
   // P-23: el perfil destino no puede dejar estaciones activas sin impresora.
   assertStationPrintersConsistency(
     tx.connection,
@@ -437,6 +466,9 @@ export function setActiveProfile(
   (options.events ?? new ConfiguracionEventEmitter()).profileChanged({
     ...eventEnvelope(input, repo),
     newProfileId: profileId.data,
+    from: previous ?? null,
+    to: profileId.data,
+    actor_id: input.actorId,
   });
 
   return {
@@ -492,6 +524,180 @@ export function validateFeatureFlag(input: {
   }
   if (typeof input.enabled !== "boolean") errors.push("enabled debe ser booleano");
   return { valid: errors.length === 0, errors };
+}
+
+export type ProfileFlagUpdate = { key: FeatureFlagKey; enabled: boolean };
+
+export type ProfileValidationInput = {
+  profileId: string;
+  /** Flags efectivos deseados (lista o mapa parcial). */
+  flags?: Array<{ key: string; enabled: boolean }> | Partial<FeatureFlagMap>;
+};
+
+export type ProfileCoherence = {
+  valid: boolean;
+  status: "coherente" | "incoherente";
+  errors: string[];
+};
+
+export type FeatureFlagEntryWithDefault = FeatureFlagEntry & { defaultEnabled: boolean };
+
+export type ProfileSectionState = {
+  activeProfileId: BusinessProfile;
+  profiles: BusinessProfileEntry[];
+  flagsByProfile: Record<BusinessProfile, FeatureFlagEntryWithDefault[]>;
+  coherence: ProfileCoherence;
+};
+
+function parseProfileFlagUpdates(
+  input: ProfileValidationInput["flags"],
+  errors: string[],
+): ProfileFlagUpdate[] {
+  if (!input) return [];
+  const updates: ProfileFlagUpdate[] = [];
+  const entries: Array<[string, unknown]> = Array.isArray(input)
+    ? input.map(entry => [entry?.key, entry?.enabled])
+    : Object.entries(input);
+  for (const [rawKey, enabled] of entries) {
+    const parsedKey = FeatureFlagKeySchema.safeParse(rawKey);
+    if (!parsedKey.success) {
+      errors.push(`INVALID_INPUT: Flag desconocido: ${String(rawKey)}`);
+      continue;
+    }
+    if (typeof enabled !== "boolean") {
+      errors.push(`INVALID_INPUT: ${parsedKey.data} debe ser booleano.`);
+      continue;
+    }
+    updates.push({ key: parsedKey.data, enabled });
+  }
+  return updates;
+}
+
+/**
+ * Evalúa coherencia de un borrador de perfil antes de guardar (ESP-CFG-33/34,
+ * P-17/P-23/P-29): impresoras por estación activa, cambio de perfil con
+ * comandas pendientes y desactivación de estaciones/KDS en uso.
+ */
+export function validateProfileConfig(
+  db: SqliteDb,
+  input: ProfileValidationInput,
+): ProfileCoherence {
+  const parsedProfile = BusinessProfileSchema.safeParse(input.profileId);
+  if (!parsedProfile.success) {
+    return {
+      valid: false,
+      status: "incoherente",
+      errors: [`INVALID_INPUT: Perfil desconocido: ${String(input.profileId)}`],
+    };
+  }
+  const profileId = parsedProfile.data;
+  const repo = new ConfiguracionRepo(db);
+  if (!repo.getProfile(profileId)) {
+    return {
+      valid: false,
+      status: "incoherente",
+      errors: [`NOT_FOUND: No existe el perfil ${profileId}.`],
+    };
+  }
+
+  const errors: string[] = [];
+  const updates = parseProfileFlagUpdates(input.flags, errors);
+  if (errors.length > 0) {
+    return { valid: false, status: "incoherente", errors };
+  }
+
+  const current = resolveProfileFeatureFlags(db, profileId);
+  const desired: FeatureFlagMap = { ...current };
+  for (const update of updates) desired[update.key] = update.enabled;
+
+  const activeProfile = repo.getActiveProfile()?.id as BusinessProfile | undefined;
+  const openOrders = countOpenOrders(db);
+  if (activeProfile !== profileId && openOrders > 0) {
+    errors.push(
+      "PENDING_ORDERS_EXIST: Cierra o cobra las comandas pendientes antes de cambiar el perfil de negocio.",
+    );
+  }
+  if (activeProfile === profileId) {
+    const stations: Array<["kitchen" | "bar", "kitchen.enabled" | "bar.enabled"]> = [
+      ["kitchen", "kitchen.enabled"],
+      ["bar", "bar.enabled"],
+    ];
+    for (const [station, key] of stations) {
+      if (
+        current[key] &&
+        !desired[key] &&
+        listOrders(db, { station, openOnly: true, limit: 1 }).length > 0
+      ) {
+        errors.push(
+          `STATION_IN_USE: No se puede desactivar la estación ${station}: tiene comandas activas.`,
+        );
+      }
+    }
+    if (current["kds.enabled"] && !desired["kds.enabled"] && openOrders > 0) {
+      errors.push("STATION_IN_USE: No se puede desactivar KDS: tiene comandas activas.");
+    }
+  }
+  for (const message of listStationPrinterErrors(db, desired)) {
+    errors.push(`MISSING_PRINTER: ${message}`);
+  }
+
+  return {
+    valid: errors.length === 0,
+    status: errors.length === 0 ? "coherente" : "incoherente",
+    errors,
+  };
+}
+
+const PROFILE_ERROR_CODES = new Set<ConfigErrorCode>([
+  "INVALID_INPUT",
+  "NOT_FOUND",
+  "PENDING_ORDERS_EXIST",
+  "STATION_IN_USE",
+  "MISSING_PRINTER",
+]);
+
+function throwProfileCoherence(errors: string[]): never {
+  const first = errors[0] ?? "Configuración de perfil inválida.";
+  const separator = first.indexOf(": ");
+  const candidate = separator > 0 ? first.slice(0, separator) : "";
+  if (PROFILE_ERROR_CODES.has(candidate as ConfigErrorCode)) {
+    throw new ConfiguracionError(
+      candidate as ConfigErrorCode,
+      first.slice(separator + 2),
+    );
+  }
+  throw new ConfiguracionError("INVALID_INPUT", first);
+}
+
+/** Estado completo de la sección 2 (selector, overrides y coherencia). */
+export function getProfileSectionState(db: SqliteDb): ProfileSectionState {
+  const repo = new ConfiguracionRepo(db);
+  const activeProfileId = (repo.getActiveProfile()?.id ?? DEFAULT_ACTIVE_PROFILE) as BusinessProfile;
+  const flagsByProfile = Object.fromEntries(
+    BUSINESS_PROFILES.map(profile => {
+      const effective = resolveProfileFeatureFlags(db, profile);
+      return [
+        profile,
+        FEATURE_FLAG_KEYS.map(key => {
+          const row = repo.getFeatureFlag(key, profile);
+          return {
+            key,
+            profileId: profile,
+            enabled: effective[key],
+            isOverride: row ? row.is_override === 1 : false,
+            defaultEnabled: getDefaultFeatureFlag(profile, key),
+            updatedAt: row?.updated_at ?? "",
+          } satisfies FeatureFlagEntryWithDefault;
+        }),
+      ];
+    }),
+  ) as Record<BusinessProfile, FeatureFlagEntryWithDefault[]>;
+  return {
+    activeProfileId,
+    profiles: listBusinessProfiles(db),
+    flagsByProfile,
+    coherence: validateProfileConfig(db, { profileId: activeProfileId }),
+  };
 }
 
 export type SetFeatureFlagInput = MutationContext & {
@@ -553,7 +759,16 @@ export function setFeatureFlag(
       );
     }
   }
+  if (isActive && key === "kds.enabled" && previousEnabled && !input.enabled) {
+    if (countOpenOrders(tx.connection) > 0) {
+      throw new ConfiguracionError(
+        "STATION_IN_USE",
+        "No se puede desactivar KDS: tiene comandas activas.",
+      );
+    }
+  }
 
+  const previousEffective = resolveProfileFeatureFlags(tx.connection, profileId);
   repo.upsertFeatureFlag({
     key,
     profile_id: profileId,
@@ -574,13 +789,132 @@ export function setFeatureFlag(
     newValue: { enabled: input.enabled, is_override: isOverride },
     commandId: input.commandId,
   });
+  const nextEffective = resolveProfileFeatureFlags(tx.connection, profileId);
+  const flagsDiff: Record<string, { from: boolean; to: boolean }> = {};
+  for (const flagKey of FEATURE_FLAG_KEYS) {
+    if (previousEffective[flagKey] !== nextEffective[flagKey]) {
+      flagsDiff[flagKey] = {
+        from: previousEffective[flagKey],
+        to: nextEffective[flagKey],
+      };
+    }
+  }
   (options.events ?? new ConfiguracionEventEmitter()).featureFlagsUpdated({
     ...eventEnvelope(input, repo),
     profileId,
-    flags: resolveProfileFeatureFlags(tx.connection, profileId),
+    flags: nextEffective,
+    flags_diff: flagsDiff,
+    actor_id: input.actorId,
   });
 
   return { key, profileId, enabled: input.enabled, isOverride };
+}
+
+export type ConfigureProfileInput = MutationContext & {
+  profileId: BusinessProfile | string;
+  flags: Array<{ key: FeatureFlagKey | string; enabled: boolean }>;
+};
+
+/**
+ * Guarda en una sola transacción el perfil activo y sus flags efectivos.
+ * Valida coherencia antes de escribir y emite un único `featureFlags:updated`
+ * con el diff agregado y `profile:changed` si el perfil cambió.
+ */
+export function configureProfile(
+  tx: PosTransaction,
+  input: ConfigureProfileInput,
+  options: ConfiguracionServiceOptions = {},
+): {
+  profileId: BusinessProfile;
+  changedProfile: boolean;
+  changedFlags: Record<string, { from: boolean; to: boolean }>;
+} {
+  const validation = validateProfileConfig(tx.connection, {
+    profileId: input.profileId,
+    flags: input.flags.map(flag => ({ key: flag.key as FeatureFlagKey, enabled: flag.enabled })),
+  });
+  if (!validation.valid) throwProfileCoherence(validation.errors);
+
+  const profileId = input.profileId as BusinessProfile;
+  const repo = new ConfiguracionRepo(tx.connection);
+  const previousProfile = repo.getActiveProfile()?.id as BusinessProfile | undefined;
+  const previousEffective = resolveProfileFeatureFlags(tx.connection, profileId);
+  const desired: FeatureFlagMap = { ...previousEffective };
+  for (const flag of input.flags) {
+    desired[flag.key as FeatureFlagKey] = flag.enabled;
+  }
+
+  const updatedAt = updatedAtOf(input);
+  const emitter = options.events ?? new ConfiguracionEventEmitter();
+  let changedProfile = false;
+
+  if (previousProfile !== profileId) {
+    repo.deactivateProfiles(input.actorId, updatedAt);
+    repo.activateProfile(profileId, updatedAt, input.actorId, updatedAt);
+    auditFor(tx, input).record({
+      module: "settings",
+      entity: "business_profile",
+      entityId: profileId,
+      action: "update",
+      previousValue: { active_profile: previousProfile ?? null },
+      newValue: { active_profile: profileId },
+      commandId: input.commandId,
+    });
+    changedProfile = true;
+  }
+
+  const changedFlags: Record<string, { from: boolean; to: boolean }> = {};
+  let flagsChanged = false;
+  for (const key of FEATURE_FLAG_KEYS) {
+    const nextEnabled = desired[key];
+    const nextOverride = nextEnabled !== getDefaultFeatureFlag(profileId, key);
+    const row = repo.getFeatureFlag(key, profileId);
+    const currentEnabled = row ? row.enabled === 1 : getDefaultFeatureFlag(profileId, key);
+    const currentOverride = row ? row.is_override === 1 : false;
+    if (currentEnabled === nextEnabled && currentOverride === nextOverride) continue;
+    repo.upsertFeatureFlag({
+      key,
+      profile_id: profileId,
+      enabled: nextEnabled ? 1 : 0,
+      is_override: nextOverride ? 1 : 0,
+      updated_by: input.actorId,
+      updated_at: updatedAt,
+    });
+    auditFor(tx, input).record({
+      module: "settings",
+      entity: "feature_flags",
+      entityId: `${key}@${profileId}`,
+      action: "update",
+      previousValue: { enabled: currentEnabled, is_override: currentOverride },
+      newValue: { enabled: nextEnabled, is_override: nextOverride },
+      commandId: input.commandId,
+    });
+    flagsChanged = true;
+    if (currentEnabled !== nextEnabled) {
+      changedFlags[key] = { from: currentEnabled, to: nextEnabled };
+    }
+  }
+
+  if (changedProfile) {
+    emitter.profileChanged({
+      ...eventEnvelope(input, repo),
+      newProfileId: profileId,
+      from: previousProfile ?? null,
+      to: profileId,
+      actor_id: input.actorId,
+    });
+  }
+  if (flagsChanged) {
+    emitter.featureFlagsUpdated({
+      ...eventEnvelope(input, repo),
+      profileId,
+      flags: desired,
+      flags_diff: changedFlags,
+      actor_id: input.actorId,
+    });
+  }
+
+  return { profileId, changedProfile, changedFlags };
 }
 
 // --- Impresoras y rutas (F1-01, docs/esquema-v2.md §1.9) --------------------
@@ -1148,20 +1482,24 @@ function stationHasActivePrinter(db: SqliteDb, station: "kitchen" | "bar"): bool
   );
 }
 
-function assertStationPrintersConsistency(db: SqliteDb, flags: FeatureFlagMap): void {
-  if (isNoPrinterMode(db)) return;
+function listStationPrinterErrors(db: SqliteDb, flags: FeatureFlagMap): string[] {
+  if (isNoPrinterMode(db)) return [];
+  const errors: string[] = [];
   const stations: Array<["kitchen" | "bar", FeatureFlagKey]> = [
     ["kitchen", "kitchen.enabled"],
     ["bar", "bar.enabled"],
   ];
   for (const [station, key] of stations) {
     if (flags[key] && !stationHasActivePrinter(db, station)) {
-      throw new ConfiguracionError(
-        "MISSING_PRINTER",
-        `La estación ${station} está activa sin impresora asignada.`,
-      );
+      errors.push(`La estación ${station} está activa sin impresora asignada.`);
     }
   }
+  return errors;
+}
+
+function assertStationPrintersConsistency(db: SqliteDb, flags: FeatureFlagMap): void {
+  const [message] = listStationPrinterErrors(db, flags);
+  if (message) throw new ConfiguracionError("MISSING_PRINTER", message);
 }
 
 function assertOnboardingAdmin(db: SqliteDb, context: MutationContext): void {
