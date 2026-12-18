@@ -195,7 +195,12 @@ export const catalogRouter = router({
               `No existe la categoría ${input.id}.`,
             );
           }
-          return catalogoService.updateCategory(tx, mutationContext(ctx, input.commandId), {
+          const context = mutationContext(ctx, input.commandId);
+          if (current.active && input.active === false) {
+            // La baja lógica desde edición respeta la protección de productos activos.
+            catalogoService.deactivateCategory(tx, context, input.id);
+          }
+          return catalogoService.updateCategory(tx, context, {
             id: input.id,
             name: input.name ?? current.name,
             station: input.station ?? current.station,

@@ -85,8 +85,13 @@ export default function CategoriesPanel({
       if (form.id) {
         const current = categories.find(category => category.id === form.id);
         if (current?.active && !form.active) {
-          // La baja usa la validación de productos activos del servidor.
-          await deactivateCategory.mutateAsync({ commandId: newCommandId(), id: form.id });
+          const activeProducts = activeProductsByCategory.get(form.id) ?? 0;
+          if (activeProducts > 0) {
+            const proceed = window.confirm(
+              `La categoría "${current.name}" tiene ${activeProducts} producto(s) activo(s). El servidor rechazará desactivarla; reasígnalos o desactívalos primero. ¿Continuar?`,
+            );
+            if (!proceed) return;
+          }
         }
         await updateCategory.mutateAsync({
           commandId: newCommandId(),

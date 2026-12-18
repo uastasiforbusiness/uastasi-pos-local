@@ -69,7 +69,7 @@
 ## F4 — Piloto La Recaída Bar
 
 - [ ] **F4-01** CRUD simple de mesas y zonas (sin drag & drop) (P-24)
-- [ ] **F4-02** Catálogo completo en UI (categorías, flags, `trackStock`, override, recetas, precio 0) (P-22, P-23)
+- [x] **F4-02** Catálogo completo en UI (categorías, flags, `trackStock`, override, recetas, precio 0) (P-22, P-23) — `pnpm exec vitest run server/modules/catalogo/f4-02.test.ts` ✅ 18 dic 2026: 15/15 pruebas (incluye P-22/P-23, `stationOverride` en impresión, SKU `CONFLICT`, precio 0, receta combinada, stock solo lectura, cajero `FORBIDDEN`, MXN); `pnpm check` verde; `pnpm test` 58 archivos / 562 pruebas verdes (47.29 s); `pnpm build` verde. Commits `d70ad2f`, `440336d`, commit de cierre de F4-02; verificación visual manual pendiente en `docs/architecture-local.md` §2.1
 - [ ] **F4-03** Delivery: zonas, fees, hora prometida, repartidores y ticket delivery/pickup
 - [ ] **F4-04** Reportes CSV y separación operativo/auditoría + umbrales
 - [ ] **F4-05** Settings 15 secciones integradas + red/servidor + respaldos UI

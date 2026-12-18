@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { trpc } from "@/lib/trpc";
+import { formatMoney } from "@shared/money";
 import { FEATURE_FLAG_LABELS, type FeatureFlagKey } from "@shared/feature-flags";
+import { centsToPesosInput, parsePesosToCents } from "@/lib/posFormat";
 
 import type { CommandContext, SettingsAction, SettingsMutation } from "./contracts";
 import type { SettingsSectionAdapters } from "./index";
@@ -18,6 +20,7 @@ import type {
   ProfileForm,
   ProfileSectionProps,
 } from "./sections/ProfileSection";
+import type { CatalogSectionProps } from "./sections/CatalogSection";
 
 /**
  * Adaptadores provisionales para el shell administrativo.
@@ -352,6 +355,245 @@ function buildProfileFeatures(
   }));
 }
 
+
+const CATALOG_STATIONS = [
+  { id: "kitchen", label: "Cocina" },
+  { id: "bar", label: "Barra" },
+] as const;
+
+/**
+ * Adaptador tRPC de la sección 6 (Catálogo, F4-02).
+ * La UI captura precio y costo en pesos y los convierte con shared/money antes
+ * de enviar centavos al servidor; no calcula stock ni reglas de negocio.
+ */
+export function useTrpcCatalogAdapter(): CatalogSectionProps {
+  const utils = trpc.useUtils();
+  const categoriesQuery = trpc.catalog.categories.list.useQuery({}, { retry: false });
+  const productsQuery = trpc.catalog.products.list.useQuery(
+    { includeInactive: true },
+    { retry: false },
+  );
+  const stockQuery = trpc.catalog.products.stockList.useQuery({}, { retry: false });
+
+  const createCategory = trpc.catalog.categories.create.useMutation();
+  const updateCategory = trpc.catalog.categories.update.useMutation();
+  const deactivateCategory = trpc.catalog.categories.deactivate.useMutation();
+  const createProduct = trpc.catalog.products.create.useMutation();
+  const updateProduct = trpc.catalog.products.update.useMutation();
+  const deactivateProduct = trpc.catalog.products.deactivate.useMutation();
+  const setRecipe = trpc.catalog.recipes.set.useMutation();
+
+  const categoryList = categoriesQuery.data ?? [];
+  const productList = productsQuery.data ?? [];
+  const sellables = useMemo(
+    () => productList.filter(product => product.sellable && product.active),
+    [productList],
+  );
+  const recipeQueries = trpc.useQueries(t =>
+    sellables.map(product =>
+      t.catalog.recipes.get({ productId: product.id }, { retry: false }),
+    ),
+  );
+
+  const data = useMemo<CatalogSectionProps["data"]>(() => {
+    const activeByCategory = new Map<string, number>();
+    for (const product of productList) {
+      if (!product.active) continue;
+      activeByCategory.set(
+        product.categoryId,
+        (activeByCategory.get(product.categoryId) ?? 0) + 1,
+      );
+    }
+    const stockById = new Map(
+      (stockQuery.data ?? []).map(row => [row.productId, row.stock]),
+    );
+    const nameById = new Map(productList.map(product => [product.id, product.name]));
+    return {
+      categories: categoryList.map(category => ({
+        id: category.id,
+        name: category.name,
+        station: category.station,
+        sortOrder: category.sortOrder,
+        active: category.active,
+        activeProducts: activeByCategory.get(category.id) ?? 0,
+      })),
+      products: productList.map(product => ({
+        id: product.id,
+        sku: product.sku,
+        name: product.name,
+        categoryId: product.categoryId,
+        sellable: product.sellable,
+        ingredient: product.ingredient,
+        trackStock: product.trackStock,
+        stationOverride: product.stationOverride ?? "",
+        price: centsToPesosInput(product.priceCents),
+        cost: centsToPesosInput(product.costCents),
+        minStock: product.minStock,
+        emoji: product.emoji,
+        active: product.active,
+        categoryName:
+          categoryList.find(category => category.id === product.categoryId)?.name ??
+          product.categoryId,
+        priceLabel: formatMoney(product.priceCents),
+        costLabel: formatMoney(product.costCents),
+        stockLabel: String(stockById.get(product.id) ?? 0),
+      })),
+      ingredients: productList
+        .filter(product => product.ingredient && product.active)
+        .map(product => ({ id: product.id, name: product.name, sku: product.sku })),
+      recipes: sellables.map((product, index) => {
+        const lines = (recipeQueries[index]?.data ?? []).map(line => ({
+          ingredientProductId: line.ingredientId,
+          quantity: line.qty,
+        }));
+        return {
+          id: product.id,
+          productId: product.id,
+          productName: product.name,
+          lines,
+          ingredientSummary: lines
+            .map(
+              line =>
+                `${nameById.get(line.ingredientProductId) ?? line.ingredientProductId} × ${line.quantity}`,
+            )
+            .join(", "),
+        };
+      }),
+      stock: productList.map(product => ({
+        productId: product.id,
+        productName: product.name,
+        sku: product.sku,
+        stock: stockById.get(product.id) ?? 0,
+        minStock: product.minStock,
+        active: product.active,
+      })),
+      stations: CATALOG_STATIONS.map(station => ({ ...station })),
+    };
+  }, [categoryList, productList, recipeQueries, sellables, stockQuery.data]);
+
+  const refresh = async () => {
+    await Promise.all([
+      utils.catalog.categories.list.invalidate(),
+      utils.catalog.products.list.invalidate(),
+      utils.catalog.products.stockList.invalidate(),
+      utils.catalog.recipes.get.invalidate(),
+    ]);
+  };
+
+  const isSaving =
+    createCategory.isPending ||
+    updateCategory.isPending ||
+    deactivateCategory.isPending ||
+    createProduct.isPending ||
+    updateProduct.isPending ||
+    deactivateProduct.isPending ||
+    setRecipe.isPending;
+
+  return {
+    data,
+    isLoading: categoriesQuery.isLoading || productsQuery.isLoading || stockQuery.isLoading,
+    isSaving,
+    error:
+      categoriesQuery.error?.message ??
+      productsQuery.error?.message ??
+      stockQuery.error?.message ??
+      null,
+    onSaveCategory: async (draft, context) => {
+      const name = draft.name.trim();
+      if (!name) throw new Error("Indica el nombre de la categoría.");
+      if (draft.station !== "kitchen" && draft.station !== "bar") {
+        throw new Error("Selecciona una estación válida (cocina o barra).");
+      }
+      if (!Number.isInteger(draft.sortOrder) || draft.sortOrder < 0) {
+        throw new Error("El orden debe ser un entero mayor o igual a cero.");
+      }
+      if (draft.id) {
+        await updateCategory.mutateAsync({
+          commandId: context.commandId,
+          id: draft.id,
+          name,
+          station: draft.station,
+          sortOrder: draft.sortOrder,
+          active: draft.active,
+        });
+      } else {
+        await createCategory.mutateAsync({
+          commandId: context.commandId,
+          name,
+          station: draft.station,
+          sortOrder: draft.sortOrder,
+          active: draft.active,
+        });
+      }
+      await refresh();
+    },
+    onSaveProduct: async (draft, context) => {
+      const priceCents = parsePesosToCents(draft.price);
+      const costCents = parsePesosToCents(draft.cost);
+      if (priceCents === null || costCents === null) {
+        throw new Error("Revisa precio y costo: deben ser montos válidos en pesos.");
+      }
+      if (!Number.isInteger(draft.minStock) || draft.minStock < 0) {
+        throw new Error("El stock mínimo debe ser un entero mayor o igual a cero.");
+      }
+      if (!draft.sellable && !draft.ingredient) {
+        throw new Error("El producto debe ser vendible, insumo o ambos.");
+      }
+      if (draft.stationOverride && draft.stationOverride !== "kitchen" && draft.stationOverride !== "bar") {
+        throw new Error("El override de estación debe ser cocina o barra.");
+      }
+      const payload = {
+        commandId: context.commandId,
+        sku: draft.sku.trim(),
+        name: draft.name.trim(),
+        categoryId: draft.categoryId,
+        sellable: draft.sellable,
+        ingredient: draft.ingredient,
+        trackStock: draft.trackStock,
+        stationOverride: draft.stationOverride
+          ? (draft.stationOverride as "kitchen" | "bar")
+          : null,
+        priceCents,
+        costCents,
+        minStock: draft.minStock,
+        emoji: draft.emoji.trim() || "🍽️",
+        active: draft.active,
+      };
+      if (draft.id) {
+        await updateProduct.mutateAsync({ ...payload, id: draft.id });
+      } else {
+        await createProduct.mutateAsync(payload);
+      }
+      await refresh();
+    },
+    onSaveRecipe: async (draft, context) => {
+      if (!draft.productId) throw new Error("Selecciona un producto vendible.");
+      if (draft.lines.some(line => !Number.isFinite(line.quantity) || line.quantity < 0)) {
+        throw new Error("Las cantidades de insumos deben ser números ≥ 0.");
+      }
+      await setRecipe.mutateAsync({
+        commandId: context.commandId,
+        productId: draft.productId,
+        items: draft.lines
+          .filter(line => line.quantity > 0)
+          .map(line => ({
+            ingredientId: line.ingredientProductId,
+            qty: line.quantity,
+          })),
+      });
+      await refresh();
+    },
+    onDeactivateCategory: async (id, context) => {
+      await deactivateCategory.mutateAsync({ commandId: context.commandId, id });
+      await refresh();
+    },
+    onDeactivateProduct: async (id, context) => {
+      await deactivateProduct.mutateAsync({ commandId: context.commandId, id });
+      await refresh();
+    },
+  };
+}
+
 /**
  * Adaptador tRPC de la sección 2 (`docs/modulo-configuracion.md` §8.2).
  *
@@ -490,14 +732,16 @@ export function useTrpcSettingsAdapters(): SettingsSectionAdapters {
   const profile = useTrpcProfileAdapter();
   const printers = useTrpcPrintersAdapter();
   const onboarding = useTrpcOnboardingAdapter();
+  const catalog = useTrpcCatalogAdapter();
   return useMemo(
     () => ({
       ...createStubSettingsAdapters(),
       profile,
       printers,
       onboarding,
+      catalog,
     }),
-    [profile, printers, onboarding],
+    [profile, printers, onboarding, catalog],
   );
 }
 
@@ -545,11 +789,10 @@ export function createStubSettingsAdapters(): SettingsSectionAdapters {
       onCorrectAttendance: stubMutation("Personal"),
     },
     catalog: {
-      data: { categories: [], products: [], recipes: [], stations: [] },
+      data: { categories: [], products: [], recipes: [], ingredients: [], stock: [], stations: [] },
       onSaveCategory: stubMutation("Catálogo"),
       onSaveProduct: stubMutation("Catálogo"),
       onSaveRecipe: stubMutation("Catálogo"),
-      onAdjustInventory: stubMutation("Catálogo"),
       onDeactivateCategory: stubCommand("Catálogo"),
       onDeactivateProduct: stubCommand("Catálogo"),
     },
