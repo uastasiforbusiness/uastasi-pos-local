@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
@@ -12,6 +13,10 @@ import {
   sha256Hex,
 } from "./migrations/v2Migration";
 import { remigrateV1ToV2 } from "./migrations/remigrateV2";
+import {
+  insertStockReconciliationAdjustment,
+  STOCK_RECONCILIATION_REASON,
+} from "./migrations/v2MigrationMapping";
 import { LocalPosStore } from "../pos/store";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
@@ -1092,9 +1097,9 @@ describe("Endurecimiento post-auditoría v1→v2 (F2-12)", () => {
     }
   });
 
-  it("remigrate-v2 deja v2 cuadrado tras cambiar el blob", () => {
+  it("remigrate-v2 exige --force en divergencia, respalda .bak, registra pasos y no duplica stock/pagos", () => {
     const blob = realisticLegacyBlob();
-    const { client } = createLegacyDatabase(blob);
+    const { client, directory } = createLegacyDatabase(blob);
     expect(migrateV1ToV2(client).status).toBe("migrated");
 
     const changed = realisticLegacyBlob();
@@ -1106,9 +1111,33 @@ describe("Endurecimiento post-auditoría v1→v2 (F2-12)", () => {
       .prepare("UPDATE pos_state SET payload = ? WHERE id = 1")
       .run(changedPayload);
 
-    const result = remigrateV1ToV2(client);
+    const backupsBefore = readdirSync(join(directory, "backups"));
+    expect(() => remigrateV1ToV2(client, { log: () => {} })).toThrow(/--force/);
+    // El rechazo es de solo lectura: ni tablas ni respaldos se tocan.
+    expect(readdirSync(join(directory, "backups"))).toEqual(backupsBefore);
+    expect(
+      Number(
+        (client.connection.prepare("SELECT COUNT(*) AS count FROM products").get() as { count: number })
+          .count,
+      ),
+    ).toBe(5);
+
+    const logs: string[] = [];
+    const result = remigrateV1ToV2(client, { force: true, log: line => logs.push(line) });
+    expect(result.status).toBe("remigrated");
     expect(result.migration.status).toBe("migrated");
     expect(result.migration.payloadSha256).toBe(sha256Hex(changedPayload));
+    expect(result.hashBefore).toBe(sha256Hex(changedPayload));
+    expect(result.hashAfter).toBe(sha256Hex(changedPayload));
+    expect(result.backupPath && result.backupPath.endsWith(".bak")).toBe(true);
+    expect(result.backupPath && existsSync(result.backupPath)).toBe(true);
+    expect(result.cleanedRows.products).toBe(5);
+    const logText = logs.join("\n");
+    expect(logText).toContain("precheck status=diverged force=true");
+    expect(logText).toContain("cleanup table=products rows_removed=5");
+    expect(logText).toContain("populate table=products rows=5");
+    expect(logText).toContain(`hash_before=${sha256Hex(changedPayload)}`);
+    expect(logText).toContain(`hash_after=${sha256Hex(changedPayload)}`);
 
     const db = client.connection;
     const name = db
@@ -1127,6 +1156,152 @@ describe("Endurecimiento post-auditoría v1→v2 (F2-12)", () => {
       .prepare("SELECT value FROM settings WHERE key = 'migration.v2_payload_sha256'")
       .get() as { value: string };
     expect(JSON.parse(storedHash.value)).toBe(sha256Hex(changedPayload));
+
+    // Los pagos y movimientos conservan exactamente las filas del blob (sin duplicados).
+    const expectedPayments = changed.sales.reduce(
+      (total, sale) => total + (sale.payments.length > 0 ? sale.payments.length : 1),
+      0,
+    );
+    const payments = db
+      .prepare("SELECT COUNT(*) AS count FROM sale_payments")
+      .get() as { count: number };
+    expect(Number(payments.count)).toBe(expectedPayments);
     expect(migrateV1ToV2(client).status).toBe("already_completed");
+  });
+
+  it("remigrate-v2 rechaza una base not_ready sin --force y con --force la migra con respaldo", () => {
+    const blob = realisticLegacyBlob();
+    blob.settings.setupCompleted = false;
+    const { client, directory } = createLegacyDatabase(blob);
+    expect(() => remigrateV1ToV2(client, { log: () => {} })).toThrow(/not_ready/);
+    expect(existsSync(join(directory, "backups"))).toBe(false);
+
+    const logs: string[] = [];
+    const result = remigrateV1ToV2(client, { force: true, log: line => logs.push(line) });
+    expect(result.status).toBe("remigrated");
+    expect(result.migration.status).toBe("migrated");
+    expect(result.backupPath && existsSync(result.backupPath)).toBe(true);
+    expect(logs.join("\n")).toContain("precheck status=not_ready force=true");
+    const marker = client.connection
+      .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+      .get() as { value: string };
+    expect(JSON.parse(marker.value)).toBeTruthy();
+  });
+
+  it("remigrate-v2 sobre base ya migrada con el mismo hash es no-op sin duplicar stock ni pagos", () => {
+    const blob = realisticLegacyBlob();
+    const { client, directory } = createLegacyDatabase(blob);
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+
+    const db = client.connection;
+    const snapshot = () => ({
+      movements: Number(
+        (db.prepare("SELECT COUNT(*) AS count FROM inventory_movements").get() as { count: number })
+          .count,
+      ),
+      payments: Number(
+        (db.prepare("SELECT COUNT(*) AS count FROM sale_payments").get() as { count: number })
+          .count,
+      ),
+      stockSum: Number(
+        (db.prepare("SELECT COALESCE(SUM(qty), 0) AS qty FROM inventory_movements").get() as {
+          qty: number;
+        }).qty,
+      ),
+    });
+    const before = snapshot();
+    const backupsBefore = readdirSync(join(directory, "backups"));
+
+    const logs: string[] = [];
+    const result = remigrateV1ToV2(client, { log: line => logs.push(line) });
+    expect(result.status).toBe("noop");
+    expect(result.migration.status).toBe("already_completed");
+    expect(result.cleanedRows).toEqual({});
+    expect(result.backupPath).toBeUndefined();
+    expect(snapshot()).toEqual(before);
+    expect(readdirSync(join(directory, "backups"))).toEqual(backupsBefore);
+    expect(logs.join("\n")).toContain("no-op");
+  });
+
+  it("scripts/remigrate-v2.mjs sale distinto de cero en divergencia sin --force y con --force deja .bak", () => {
+    const blob = realisticLegacyBlob();
+    const { client, dbPath, directory } = createLegacyDatabase(blob);
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const changed = realisticLegacyBlob();
+    changed.settings.businessName = "La Recaída Bar CLI";
+    client.connection
+      .prepare("UPDATE pos_state SET payload = ? WHERE id = 1")
+      .run(JSON.stringify(changed));
+    client.close();
+
+    const script = new URL("../../scripts/remigrate-v2.mjs", import.meta.url).pathname;
+    const refused = spawnSync(process.execPath, [script, dbPath], {
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(refused.status).not.toBe(0);
+    expect(`${refused.stdout}${refused.stderr}`).toContain("--force");
+    const afterRefusal = new DatabaseSync(dbPath);
+    const retained = afterRefusal
+      .prepare("SELECT COUNT(*) AS count FROM products")
+      .get() as { count: number };
+    afterRefusal.close();
+    expect(Number(retained.count)).toBe(5);
+
+    const forced = spawnSync(process.execPath, [script, "--force", dbPath], {
+      encoding: "utf8",
+      timeout: 30_000,
+    });
+    expect(forced.status).toBe(0);
+    expect(forced.stdout).toContain("precheck status=diverged force=true");
+    expect(forced.stdout).toContain("cleanup table=products rows_removed=5");
+    const backups = readdirSync(join(directory, "backups"));
+    expect(backups.some(file => file.startsWith("remigrate-") && file.endsWith(".bak"))).toBe(true);
+
+    const verify = new DatabaseSync(dbPath);
+    const name = verify
+      .prepare("SELECT value FROM settings WHERE key = 'business.name'")
+      .get() as { value: string };
+    verify.close();
+    expect(JSON.parse(name.value)).toBe("La Recaída Bar CLI");
+  });
+
+  it("deduplica el ajuste aditivo de conciliación de stock por producto", () => {
+    const blob = realisticLegacyBlob();
+    const { client } = createLegacyDatabase(blob);
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const db = client.connection;
+    db.prepare("DELETE FROM inventory_movements WHERE product_id = ? AND type = 'adjustment'").run(
+      "prd-burger",
+    );
+
+    const first = insertStockReconciliationAdjustment(db, {
+      productId: "prd-burger",
+      productName: "Hamburguesa",
+      qty: 1.5,
+      resultingStock: 1.5,
+      createdAt: "2026-12-18T08:59:59.999Z",
+    });
+    const second = insertStockReconciliationAdjustment(db, {
+      productId: "prd-burger",
+      productName: "Hamburguesa",
+      qty: 1.5,
+      resultingStock: 1.5,
+      createdAt: "2026-12-18T08:59:59.999Z",
+    });
+
+    expect(first).toBe(true);
+    expect(second).toBe(false);
+    const rows = db
+      .prepare(
+        "SELECT id, qty, reason FROM inventory_movements WHERE product_id = ? AND type = 'adjustment'",
+      )
+      .all("prd-burger") as Array<{ id: string; qty: number; reason: string }>;
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      id: "migration-adjustment-prd-burger",
+      reason: STOCK_RECONCILIATION_REASON,
+    });
+    expect(Number(rows[0]!.qty)).toBe(1.5);
   });
 });

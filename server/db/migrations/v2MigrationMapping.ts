@@ -69,6 +69,48 @@ function normalizeActorName(name: string): string {
   return name.trim().toLowerCase();
 }
 
+export const STOCK_RECONCILIATION_REASON = "Conciliación de migración v1→v2";
+
+/**
+ * Inserta el ajuste aditivo de conciliación de stock una sola vez por producto.
+ *
+ * El esquema v2 está congelado (no hay columnas `source`/`ref_id`), así que la
+ * deduplicación usa la llave estable `(product_id, type='adjustment', reason)`
+ * más un `id` determinista. Así un reintento o una re-migración no duplica
+ * stock en el ledger.
+ */
+export function insertStockReconciliationAdjustment(
+  db: SqliteDb,
+  input: {
+    productId: string;
+    productName: string;
+    qty: number;
+    resultingStock: number;
+    createdAt: string;
+  },
+): boolean {
+  const existing = db
+    .prepare(
+      "SELECT id FROM inventory_movements WHERE product_id = ? AND type = 'adjustment' AND reason = ? LIMIT 1",
+    )
+    .get(input.productId, STOCK_RECONCILIATION_REASON) as { id?: string } | undefined;
+  if (existing) return false;
+  db.prepare(
+    `INSERT INTO inventory_movements
+       (id, product_id, product_name, type, qty, reason, resulting_stock, order_id, employee_id, created_at)
+     VALUES (?, ?, ?, 'adjustment', ?, ?, ?, NULL, 'system', ?)`,
+  ).run(
+    `migration-adjustment-${input.productId}`,
+    input.productId,
+    input.productName,
+    input.qty,
+    STOCK_RECONCILIATION_REASON,
+    input.resultingStock,
+    input.createdAt,
+  );
+  return true;
+}
+
 export type MigrationAuditMetadata = {
   /** Tarifa horaria original del blob v1 por empleado (la columna v2 queda en 0 por decisión del piloto). */
   hourlyRates: Record<string, number>;
@@ -740,17 +782,13 @@ export class LegacyV2Mapper {
         const adjustmentAt = Number.isFinite(oldestMs)
           ? new Date(oldestMs - 1).toISOString()
           : "1970-01-01T00:00:00.000Z";
-        insert.run(
-          randomUUID(),
-          product.id,
-          product.name,
-          "adjustment",
-          drift,
-          "Conciliación de migración v1→v2",
-          product.stock - sumQty,
-          "system",
-          adjustmentAt,
-        );
+        insertStockReconciliationAdjustment(this.db, {
+          productId: product.id,
+          productName: product.name,
+          qty: drift,
+          resultingStock: product.stock - sumQty,
+          createdAt: adjustmentAt,
+        });
       }
     }
   }

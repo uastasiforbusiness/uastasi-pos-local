@@ -262,7 +262,10 @@ function quarantineCorruptState(
  * - Si el blob es una instalación demo sin activar (`settings.setupCompleted=false`)
  *   devuelve `not_ready` sin respaldo, sin marcador y sin poblar v2.
  */
-export function migrateV1ToV2(client: PosDbClient): MigrationResult {
+export function migrateV1ToV2(
+  client: PosDbClient,
+  options: { forceNotReady?: boolean } = {},
+): MigrationResult {
   applyCoreSchema(client.connection);
 
   const payload = readLegacyPayload(client);
@@ -345,8 +348,9 @@ export function migrateV1ToV2(client: PosDbClient): MigrationResult {
   }
   const state = validation.data;
 
-  // Instalación fresca/demo sin activación: no congelar el seed demo en v2.
-  if (state.settings.setupCompleted === false) {
+  // Instalación fresca/demo sin activación: no congelar el seed demo en v2
+  // (salvo override explícito de `remigrate-v2 --force`).
+  if (state.settings.setupCompleted === false && !options.forceNotReady) {
     recordMigrationHealth("not_ready", { payloadSha256: sha256Hex(payload) });
     return { status: "not_ready", payloadSha256: sha256Hex(payload) };
   }
