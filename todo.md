@@ -37,6 +37,7 @@
 - [ ] **F2-09** Partir `Home.tsx` en vistas y quitar ticket HTML (`window.print()`)
 - [ ] **F2-10** Routers tRPC delgados + guard + auditoría + `system.health`
 - [ ] **F2-11** Aceptación F2: P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24
+  - Auditoría del 18 dic 2026: `pnpm check`, `pnpm build` y `pnpm test` verdes (27 archivos, 300 pruebas, 15 nuevas en cobros, stock y permisos). `vitest run --coverage` no generó informe por falta del proveedor. Queda pendiente medir el porcentaje de líneas en un entorno con el proveedor aprobado.
 - [x] **F2-12** Endurecimiento post-auditoría de migración v1→v2: reconciliación de stock aditiva,
   detección de divergencia + protocolo de cutover, no migrar seed demo, auditoría de atribución
   (createdBy), check de pagos, seed de configuración en arranque fresco — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 22 archivos / 250 pruebas verdes (9 pruebas nuevas en `server/db/v2Migration.test.ts`); `scripts/remigrate-v2.mjs` probado sobre base temporal; `docs/esquema-v2.md` §3 actualizado con el protocolo de cutover
@@ -48,6 +49,9 @@
 - [x] **F2-15** Seguridad de red post-auditoría: auth Socket.io por token de sesión en handshake y rol mínimo por evento, CORS en lista blanca (`POS_ALLOWED_ORIGINS`), límite de payload HTTP 1 MB, headers de actor ignorados y auditoría de intentos denegados — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 26 archivos / 274 pruebas verdes (15 pruebas nuevas: `socketServer.test.ts` handshake sin token/token inválido, headers forjados, rol denegado + auditoría, rol permitido, CORS y reconexión; `socketSecurity.test.ts`, `authHttp.test.ts` y `bodyLimits.test.ts`); `grep -rn "origin: true" server/` sin resultados; checklist manual de reconexión en navegador en `docs/architecture-local.md` §2.1 (pendiente de confirmar en navegador real/Windows)
   - *Endurecimiento adicional 18 dic 2026:* en producción `ctx.actor` inyectado por contexto o headers se ignora; la identidad tRPC solo se resuelve desde el Bearer token de sesión (`server/trpc/trpc.ts`); `./node_modules/.bin/vitest run server/trpc/trpc.test.ts` (5 pruebas) verde. Suite completa `./node_modules/.bin/vitest run` 27 archivos / 285 pruebas verdes y `./node_modules/.bin/tsc --noEmit` verde
 - [ ] **F2-16** Eliminar dinero decimal remanente en blob v1 y UI (seguimiento F2-03): usar centavos enteros y `shared/money.ts` half-up en dominio/blob/UI, congelar precio/costo/IVA por línea y preservar la conversión del migrador v1→v2; F2-03 no se cierra hasta completarlo — pendiente
+
+- [ ] **F2-17** Validar el cobro antes de cambiar el estado y definir el efectivo entregado y el vuelto. Un desglose inválido debe permitir reintentar sin recargar el estado.
+- [ ] **F2-18** Definir y aplicar la política de titularidad del turno. Un cajero no puede cerrar el turno de otro.
 
 ## F3 — Endurecimiento
 
@@ -93,4 +97,4 @@
 - [x] Contenedor Electron para Windows con datos fuera de la carpeta de instalación y autostart.
 - [x] Pruebas Vitest de `store` (19) y `socketServer` (7).
 
-> Nota: algunas marcas `[x]` del `todo.md` anterior (limpieza de plantilla, migración a tablas relacionales, decisión de runtime SQLite, impresión térmica) no correspondían al código real y se movieron a los tickets F0–F2. Ver `docs/estado-actual-codigo.md` §10.
+> Nota: algunas marcas `[x]` del `todo.md` anterior (limpieza de plantilla, migración a tablas relacionales, decisión de runtime SQLite, impresión térmica) no correspondían al código real y se movieron a los tickets F0–F2. Ver `docs/estado-actual-codigo.md` para el estado vigente.
