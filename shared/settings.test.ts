@@ -5,8 +5,10 @@ import {
   CASH_ROUNDING_CENTS,
   CashSettingsSchema,
   DEFAULT_SETTINGS,
+  MigrationSettingsSchema,
   NetworkSettingsSchema,
   OnboardingSettingsSchema,
+  PrintSettingsSchema,
   ReportsSettingsSchema,
   SecuritySettingsSchema,
   SessionSettingsSchema,
@@ -19,7 +21,7 @@ import {
 } from "./settings";
 
 describe("catálogo de categorías", () => {
-  it("expone las nueve categorías en el orden canónico", () => {
+  it("expone las once categorías en el orden canónico", () => {
     expect([...SETTINGS_CATEGORIES]).toEqual([
       "business",
       "tax",
@@ -30,9 +32,12 @@ describe("catálogo de categorías", () => {
       "backups",
       "network",
       "onboarding",
+      "migration",
+      "print",
     ]);
     expect(SettingsCategorySchema.parse("tax")).toBe("tax");
-    expect(() => SettingsCategorySchema.parse("print")).toThrow();
+    expect(SettingsCategorySchema.parse("migration")).toBe("migration");
+    expect(SettingsCategorySchema.parse("print")).toBe("print");
     expect(() => SettingsCategorySchema.parse("unknown")).toThrow();
   });
 
@@ -52,6 +57,35 @@ describe("catálogo de categorías", () => {
     expect(settingsKey("security", "audit_retention_days")).toBe(
       "security.audit_retention_days",
     );
+  });
+});
+
+describe("MigrationSettingsSchema", () => {
+  it("inicia sin migración completada y acepta un timestamp ISO UTC", () => {
+    expect(MigrationSettingsSchema.parse({}).v2_completed_at).toBeNull();
+    expect(
+      MigrationSettingsSchema.parse({ v2_completed_at: "2026-12-17T10:00:00.000Z" })
+        .v2_completed_at,
+    ).toBe("2026-12-17T10:00:00.000Z");
+    expect(() => MigrationSettingsSchema.parse({ v2_completed_at: "17/12/2026" })).toThrow();
+  });
+});
+
+describe("PrintSettingsSchema", () => {
+  it("aplica los defaults de impresión de esquema-v2", () => {
+    expect(PrintSettingsSchema.parse({})).toEqual({
+      expo_always: false,
+      packing_notes: "bolsa sellada · cubiertos",
+      beep: false,
+      cut_mode: "partial",
+    });
+  });
+
+  it("valida cut_mode y los booleanos", () => {
+    expect(PrintSettingsSchema.parse({ cut_mode: "full" }).cut_mode).toBe("full");
+    expect(() => PrintSettingsSchema.parse({ cut_mode: "half" })).toThrow();
+    expect(() => PrintSettingsSchema.parse({ beep: "true" })).toThrow();
+    expect(() => PrintSettingsSchema.parse({ packing_notes: "" })).not.toThrow();
   });
 });
 

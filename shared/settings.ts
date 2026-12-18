@@ -133,6 +133,21 @@ export const OnboardingSettingsSchema = z.object({
   no_printer_mode: z.boolean().default(false),
 });
 
+// --- Categoría `migration` --------------------------------------------------
+
+export const MigrationSettingsSchema = z.object({
+  v2_completed_at: isoUtcSchema.nullable().default(null),
+});
+
+// --- Categoría `print` ------------------------------------------------------
+
+export const PrintSettingsSchema = z.object({
+  expo_always: z.boolean().default(false),
+  packing_notes: z.string().trim().max(120).default("bolsa sellada · cubiertos"),
+  beep: z.boolean().default(false),
+  cut_mode: z.enum(["partial", "full"]).default("partial"),
+});
+
 // --- Catálogo de categorías -------------------------------------------------
 
 export const SETTINGS_CATEGORIES = [
@@ -145,6 +160,8 @@ export const SETTINGS_CATEGORIES = [
   "backups",
   "network",
   "onboarding",
+  "migration",
+  "print",
 ] as const;
 
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
@@ -160,6 +177,8 @@ export const SETTINGS_SCHEMAS = {
   backups: BackupsSettingsSchema,
   network: NetworkSettingsSchema,
   onboarding: OnboardingSettingsSchema,
+  migration: MigrationSettingsSchema,
+  print: PrintSettingsSchema,
 } as const;
 
 export type BusinessSettings = z.infer<typeof BusinessSettingsSchema>;
@@ -171,6 +190,8 @@ export type ReportsSettings = z.infer<typeof ReportsSettingsSchema>;
 export type BackupsSettings = z.infer<typeof BackupsSettingsSchema>;
 export type NetworkSettings = z.infer<typeof NetworkSettingsSchema>;
 export type OnboardingSettings = z.infer<typeof OnboardingSettingsSchema>;
+export type MigrationSettings = z.infer<typeof MigrationSettingsSchema>;
+export type PrintSettings = z.infer<typeof PrintSettingsSchema>;
 
 export type SettingsByCategory = {
   business: BusinessSettings;
@@ -182,6 +203,8 @@ export type SettingsByCategory = {
   backups: BackupsSettings;
   network: NetworkSettings;
   onboarding: OnboardingSettings;
+  migration: MigrationSettings;
+  print: PrintSettings;
 };
 
 /** Defaults semilla de docs/esquema-v2.md §2 y docs/modulo-configuracion.md §8. */
@@ -195,6 +218,8 @@ export const DEFAULT_SETTINGS: SettingsByCategory = {
   backups: BackupsSettingsSchema.parse({}),
   network: NetworkSettingsSchema.parse({}),
   onboarding: OnboardingSettingsSchema.parse({}),
+  migration: MigrationSettingsSchema.parse({}),
+  print: PrintSettingsSchema.parse({}),
 };
 
 /** Clave completa de la tabla `settings` (`category.field`). */
