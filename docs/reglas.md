@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.4 — Final |
+| **Versión** | 1.5 — Final |
 | **Fecha** | 17 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -337,7 +337,8 @@ Toda respuesta de error de negocio usa `{ code, message, field? }`. El `message`
 | `PIN_RATE_LIMITED` | Demasiados intentos de PIN |
 | `OUT_OF_STOCK` | Stock insuficiente con `track_stock=true` |
 | `INVALID_ORDER_STATE` | Transición de comanda/delivery no permitida |
-| `INVALID_PAYMENT_SPLIT` | Desglose mixto no suma el total |
+| `INVALID_PAYMENT_SPLIT` | Desglose mixto no suma el total o contiene aportaciones inválidas |
+| `INSUFFICIENT_CASH_TENDERED` | Efectivo entregado menor a la parte en efectivo asignada a la venta |
 | `MIGRATION_FAILED` | Migración v1→v2 falló; rollback aplicado |
 
 ---
@@ -419,6 +420,8 @@ received/preparing/ready → cancelled
 - **RN-PAG-04**: Voids, descuentos y reembolsos requieren **override de manager** y quedan auditados con actor y motivo [16][6].
 - **RN-PAG-05**: Máquina de estados de pago objetivo (F3): `pending → authorized → captured`, con `queued`/`unknown` para operación offline de terminal futura.
 - **RN-PAG-06**: Ningún dato de tarjeta entra a la base, logs ni respaldos (scope PCI minimizado, §11.3).
+- **RN-PAG-07**: `cash_assigned_cents` es lo que cubre la venta y `cash_tendered_cents` es lo que el cliente entrega físicamente; el vuelto es `cash_tendered_cents − cash_assigned_cents` (≥ 0) y se persiste en `sales`. Si no se captura el entregado, se asume pago exacto (`tendered = assigned`).
+- **RN-PAG-08**: El cobro se valida **antes** de mutar orden, delivery, venta, stock o caja: desglose que suma exacto en centavos, métodos de pago activos, importes positivos y efectivo entregado ≥ efectivo asignado. Si falla, el estado queda intacto y el cliente puede reintentar con otro desglose sin recargar el estado.
 
 ### 6.8 Personal y asistencia 🟡
 
@@ -725,7 +728,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.2 | 18 dic 2026 | Alineación oficial con `docs/modulo-configuracion.md` v1.1: fronteras tRPC/Socket.io y delegación de Configuración vía `service.ts`; `processed_commands` e idempotencia compuesta en `print_jobs`; cola serializada por IP y codepage ESC/POS; flags combinables + `trackStock`; `RN-AUD-06` (redacción de secretos); cierre de decisiones D-01..D-08; permisos estrictos en Delivery/Caja; añadidas §0.1 convenciones canónicas y §5.5 códigos de error; defaults de features normalizados; `pickup.enabled` añadido |
 | 1.3 | 17 dic 2026 | Endurecimiento de red (F2-15): Socket.io exige token de sesión en el handshake y valida rol mínimo por evento con auditoría de denegados; login por PIN pasa a `POST /api/auth/login` y se retira `auth:pin` de Socket.io; CORS en lista blanca con error de arranque ante origen comodín en producción; límite de cuerpo HTTP de 1 MB; headers de actor ignorados en todos los transportes |
 | 1.4 | 18 dic 2026 | Idempotencia endurecida: replay con payload distinto se rechaza con `CONFLICT` y auditoría `idempotency_conflict`; el cliente genera y preserva `commandId` desde el primer intento; en producción la identidad tRPC solo proviene del Bearer token de sesión (se ignora `ctx.actor` inyectado); re-migración v1→v2 con no-op por hash, guardas `--force`, respaldo `.bak` verificado y reconciliación de stock deduplicada |
+| 1.5 | 18 dic 2026 | F2-17: `RN-PAG-07/08` distinguen efectivo asignado (`cash_assigned_cents`) y efectivo entregado (`cash_tendered_cents`) con vuelto en centavos; el cobro se valida antes de mutar estado y el reintento no requiere recargar; código `INSUFFICIENT_CASH_TENDERED`; columnas aditivas en `sales` |
 
 ---
 
-*Fin del documento v1.3. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.5. Toda modificación se versiona aquí antes de tocarse el código.*

@@ -189,6 +189,12 @@ export type Sale = {
   costCents: number;
   serviceFeeCents: number;
   paymentMethod: PaymentMethod;
+  /** Efectivo que cubre la venta (suma de aportaciones en efectivo), en centavos. */
+  cashAssignedCents: number | null;
+  /** Efectivo que el cliente entrega físicamente, en centavos (RN-PAG-07). */
+  cashTenderedCents: number | null;
+  /** Vuelto = entregado − asignado (≥ 0), en centavos. */
+  changeCents: number;
   employeeId: string;
   createdAt: string;
   /** Órdenes liquidadas por esta venta (`orders.sale_id`). */

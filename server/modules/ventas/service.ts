@@ -32,7 +32,8 @@ export type VentasErrorCode =
   | "INVALID_INPUT"
   | "NOT_FOUND"
   | "CONFLICT"
-  | "INVALID_PAYMENT_SPLIT";
+  | "INVALID_PAYMENT_SPLIT"
+  | "INSUFFICIENT_CASH_TENDERED";
 
 export class VentasError extends Error {
   constructor(
@@ -62,6 +63,8 @@ export type RegisterSaleInput = {
   paymentMethod: PaymentMethod;
   payments?: PaymentAllocation[];
   serviceFeeCents?: number;
+  /** Efectivo que entrega físicamente el cliente (`RN-PAG-07`); si falta, pago exacto. */
+  cashTenderedCents?: number;
 };
 
 export type PaymentMethodEntry = {
@@ -99,7 +102,11 @@ function normalizePayments(
       throw new VentasError("INVALID_PAYMENT_SPLIT", "El pago mixto requiere su desglose.");
     }
     const allocations = supplied.map(payment => {
-      if (!Number.isSafeInteger(payment.amountCents) || payment.amountCents <= 0) {
+      if (
+        !["cash", "card", "transfer"].includes(payment.method) ||
+        !Number.isSafeInteger(payment.amountCents) ||
+        payment.amountCents <= 0
+      ) {
         throw new VentasError("INVALID_PAYMENT_SPLIT", "Cada aportación debe ser cash/card/transfer con importe positivo.");
       }
       return {
@@ -117,7 +124,12 @@ function normalizePayments(
   const method = paymentMethod as Exclude<PaymentMethod, "mixed">;
   if (!supplied?.length) return [{ method, amountCents: totalCents }];
   const allocations = supplied.map(payment => {
-    if (payment.method !== method || !Number.isSafeInteger(payment.amountCents) || payment.amountCents <= 0) {
+    if (
+      !["cash", "card", "transfer"].includes(payment.method) ||
+      payment.method !== method ||
+      !Number.isSafeInteger(payment.amountCents) ||
+      payment.amountCents <= 0
+    ) {
       throw new VentasError("INVALID_PAYMENT_SPLIT", `El pago debe ser ${method} con importe positivo.`);
     }
     return {
@@ -152,6 +164,8 @@ export function toPayment(row: SalePaymentRow): PaymentAllocation {
 }
 
 export function toSale(row: SaleRow, orderIds: string[], payments: PaymentAllocation[]): Sale {
+  const cashAssignedCents = row.cash_assigned_cents ?? null;
+  const cashTenderedCents = row.cash_tendered_cents ?? null;
   return {
     id: row.id,
     code: row.code,
@@ -162,11 +176,59 @@ export function toSale(row: SaleRow, orderIds: string[], payments: PaymentAlloca
     costCents: row.cost_cents,
     serviceFeeCents: row.service_fee_cents,
     paymentMethod: row.payment_method as PaymentMethod,
+    cashAssignedCents,
+    cashTenderedCents,
+    changeCents:
+      cashAssignedCents !== null && cashTenderedCents !== null
+        ? Math.max(0, cashTenderedCents - cashAssignedCents)
+        : 0,
     employeeId: row.employee_id,
     createdAt: row.created_at,
     orderIds,
     payments,
   };
+}
+
+/** Valida métodos activos y deriva efectivo asignado/entregado antes de mutar (`RN-PAG-07/08`). */
+function validateCashAndMethods(
+  db: SqliteDb,
+  paymentMethod: PaymentMethod,
+  allocations: PaymentAllocation[],
+  tenderedCents: number | undefined,
+): { cashAssignedCents: number; cashTenderedCents: number } {
+  const cashAssignedCents = sumCents(
+    allocations.filter(allocation => allocation.method === "cash").map(allocation => allocation.amountCents),
+  );
+  let cashTenderedCents = cashAssignedCents;
+  if (tenderedCents !== undefined) {
+    if (!Number.isSafeInteger(tenderedCents) || tenderedCents < 0) {
+      throw new VentasError(
+        "INVALID_PAYMENT_SPLIT",
+        "El efectivo entregado debe ser un entero de centavos mayor o igual a cero.",
+      );
+    }
+    if (cashAssignedCents === 0 && tenderedCents > 0) {
+      throw new VentasError("INVALID_PAYMENT_SPLIT", "El cobro no tiene parte en efectivo.");
+    }
+    if (tenderedCents < cashAssignedCents) {
+      throw new VentasError(
+        "INSUFFICIENT_CASH_TENDERED",
+        "El efectivo entregado no cubre la parte en efectivo de la venta.",
+      );
+    }
+    cashTenderedCents = tenderedCents;
+  }
+
+  const usedCodes: string[] =
+    paymentMethod === "mixed" ? allocations.map(allocation => allocation.method) : [paymentMethod];
+  const methods = new VentasRepo(db).listPaymentMethods();
+  for (const code of usedCodes) {
+    const entry = methods.find(method => method.code === code);
+    if (entry && entry.active !== 1) {
+      throw new VentasError("INVALID_INPUT", `El método de pago ${code} está inactivo.`);
+    }
+  }
+  return { cashAssignedCents, cashTenderedCents };
 }
 
 function envelope(context: VentasMutationContext, seq: number): EventEnvelope {
@@ -255,7 +317,14 @@ export function registerSale(
   ]);
   const costCents = sumCents(items.map(item => item.unitCostCents * item.qty));
   const totalCents = subtotalCents + taxCentsValue;
+  // F2-17: toda la validación ocurre antes de tocar secuencias, ventas, pagos u órdenes.
   const payments = normalizePayments(method, input.payments, totalCents);
+  const { cashAssignedCents, cashTenderedCents } = validateCashAndMethods(
+    tx.connection,
+    method,
+    payments,
+    input.cashTenderedCents,
+  );
 
   const repo = new VentasRepo(tx.connection);
   const createdAt = nowOf(context);
@@ -269,6 +338,8 @@ export function registerSale(
     cost_cents: costCents,
     service_fee_cents: serviceFeeCents,
     payment_method: method,
+    cash_assigned_cents: cashAssignedCents,
+    cash_tendered_cents: cashTenderedCents,
     employee_id: context.actorId,
     created_at: createdAt,
   };

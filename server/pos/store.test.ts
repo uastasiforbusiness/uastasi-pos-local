@@ -161,16 +161,115 @@ describe("Cobros de mesa", () => {
     expect(sale.payments).toEqual([{ method: "cash", amountCents: 11 }]);
   });
 
-  it("omite aportaciones inválidas y conserva la etiqueta recortada del pago válido", () => {
+  it("rechaza aportaciones negativas o inválidas y conserva la orden sin mutar", () => {
     const { store, cashierId, tableId } = createPayableTable(10, 0);
-    const sale = store.checkoutTable(cashierId, tableId, "mixed", [
+    const before = persistedPayload(store);
+
+    expect(() => store.checkoutTable(cashierId, tableId, "mixed", [
       { method: "cash", amount: 0 },
       { method: "card", amount: Number.NaN },
       { method: "transfer", amount: -1 },
       { method: "card", amount: 10, label: "  Persona 1  " },
-    ]);
+    ])).toThrow(/INVALID_PAYMENT_SPLIT/);
 
-    expect(sale.payments).toEqual([{ method: "card", amountCents: 1000, label: "Persona 1" }]);
+    expect(store.publicState().sales).toHaveLength(0);
+    expect(store.publicState().orders[0]?.paymentStatus).toBe("unpaid");
+    expect(store.publicState().tables.find(table => table.id === tableId)?.status).toBe("occupied");
+    expect(persistedPayload(store)).toBe(before);
+  });
+
+  it("pago exacto en efectivo: entregado = asignado y vuelto cero (F2-17)", () => {
+    const { store, cashierId, tableId } = createPayableTable(10, 0);
+    const sale = store.checkoutTable(cashierId, tableId, "cash");
+
+    expect(sale).toMatchObject({
+      totalCents: 1000,
+      cashAssignedCents: 1000,
+      cashTenderedCents: 1000,
+    });
+    expect(store.publicState().sales[0]).toMatchObject({
+      cashAssignedCents: 1000,
+      cashTenderedCents: 1000,
+    });
+  });
+
+  it("sobrepago en efectivo: guarda entregado y calcula el vuelto en centavos (F2-17)", () => {
+    const { store, cashierId, tableId } = createPayableTable(10, 0);
+    const sale = store.checkoutTable(cashierId, tableId, "cash", undefined, undefined, 2000);
+
+    expect(sale.cashAssignedCents).toBe(1000);
+    expect(sale.cashTenderedCents).toBe(2000);
+    expect(sale.cashTenderedCents - sale.cashAssignedCents).toBe(1000);
+    expect(store.publicState().sales[0]).toMatchObject({
+      cashAssignedCents: 1000,
+      cashTenderedCents: 2000,
+    });
+  });
+
+  it("subpago en efectivo: rechaza sin cambiar orden, mesa, venta ni blob y permite reintentar (F2-17)", () => {
+    const { store, cashierId, tableId } = createPayableTable(10, 0);
+    const before = persistedPayload(store);
+
+    expect(() =>
+      store.checkoutTable(cashierId, tableId, "cash", undefined, undefined, 999),
+    ).toThrow(/INSUFFICIENT_CASH_TENDERED/);
+    expect(store.publicState().sales).toHaveLength(0);
+    expect(store.publicState().orders[0]?.paymentStatus).toBe("unpaid");
+    expect(store.publicState().tables.find(table => table.id === tableId)?.status).toBe("occupied");
+    expect(persistedPayload(store)).toBe(before);
+
+    const sale = store.checkoutTable(cashierId, tableId, "cash", undefined, undefined, 1500);
+    expect(sale.totalCents).toBe(1000);
+    expect(sale.cashTenderedCents).toBe(1500);
+    expect(store.publicState().sales).toHaveLength(1);
+    expect(store.publicState().orders[0]?.paymentStatus).toBe("paid");
+  });
+
+  it("un desglose inválido deja la orden sin cambios y el reintento válido cobra una sola vez (F2-17)", () => {
+    const { store, cashierId, tableId } = createPayableTable(10, 0);
+    const before = persistedPayload(store);
+
+    expect(() =>
+      store.checkoutTable(cashierId, tableId, "mixed", [{ method: "cash", amount: 6 }]),
+    ).toThrow("El desglose de pago no coincide con el total de la venta.");
+    expect(store.publicState().sales).toHaveLength(0);
+    expect(store.publicState().orders[0]?.paymentStatus).toBe("unpaid");
+    expect(persistedPayload(store)).toBe(before);
+
+    const sale = store.checkoutTable(cashierId, tableId, "mixed", [
+      { method: "cash", amount: 6, label: "  Persona 1  " },
+      { method: "card", amount: 4, label: "Persona 2" },
+    ]);
+    expect(sale.payments).toEqual([
+      { method: "cash", amountCents: 600, label: "Persona 1" },
+      { method: "card", amountCents: 400, label: "Persona 2" },
+    ]);
+    expect(sale.cashAssignedCents).toBe(600);
+    expect(sale.cashTenderedCents).toBe(600);
+    expect(store.publicState().sales).toHaveLength(1);
+    expect(store.publicState().orders[0]?.paymentStatus).toBe("paid");
+  });
+
+  it("subpago en delivery no marca el pedido como pagado (F2-17)", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+    const created = store.createOrder(cashier.employee.id, {
+      origin: "delivery",
+      customerName: "Cliente subpago",
+      phone: "5550000000",
+      address: "Calle 1",
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const before = persistedPayload(store);
+
+    expect(() =>
+      store.checkoutDelivery(cashier.employee.id, created.deliveryId!, "cash", undefined, undefined, 1),
+    ).toThrow(/INSUFFICIENT_CASH_TENDERED/);
+    expect(store.publicState().sales).toHaveLength(0);
+    expect(store.publicState().deliveries[0]?.paymentStatus).toBe("unpaid");
+    expect(store.publicState().orders.every(order => order.paymentStatus === "unpaid")).toBe(true);
+    expect(persistedPayload(store)).toBe(before);
   });
 });
 

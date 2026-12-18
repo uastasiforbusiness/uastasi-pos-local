@@ -13,7 +13,7 @@ import {
 } from "./schema";
 
 const SALE_COLUMNS =
-  "id, code, shift_id, subtotal_cents, tax_cents, total_cents, cost_cents, service_fee_cents, payment_method, employee_id, created_at";
+  "id, code, shift_id, subtotal_cents, tax_cents, total_cents, cost_cents, service_fee_cents, payment_method, cash_assigned_cents, cash_tendered_cents, employee_id, created_at";
 const PAYMENT_COLUMNS = "id, sale_id, method, amount_cents, label, created_at";
 const METHOD_COLUMNS = "id, code, name, requires_change, opens_drawer, active, updated_by, updated_at";
 
@@ -33,7 +33,7 @@ export class VentasRepo {
 
   insertSale(row: SaleRow): void {
     this.db
-      .prepare(`INSERT INTO sales (${SALE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .prepare(`INSERT INTO sales (${SALE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         row.id,
         row.code,
@@ -44,6 +44,8 @@ export class VentasRepo {
         row.cost_cents,
         row.service_fee_cents,
         row.payment_method,
+        row.cash_assigned_cents,
+        row.cash_tendered_cents,
         row.employee_id,
         row.created_at,
       );

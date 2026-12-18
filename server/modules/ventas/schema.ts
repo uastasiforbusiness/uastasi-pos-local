@@ -21,8 +21,11 @@ CREATE TABLE IF NOT EXISTS sales (
   cost_cents        INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
   service_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK (service_fee_cents >= 0),
   payment_method    TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'transfer', 'mixed')),
+  cash_assigned_cents INTEGER CHECK (cash_assigned_cents IS NULL OR cash_assigned_cents >= 0),
+  cash_tendered_cents INTEGER CHECK (cash_tendered_cents IS NULL OR cash_tendered_cents >= 0),
   employee_id       TEXT NOT NULL REFERENCES employees(id),
-  created_at        TEXT NOT NULL
+  created_at        TEXT NOT NULL,
+  CHECK (cash_assigned_cents IS NULL OR cash_tendered_cents IS NULL OR cash_tendered_cents >= cash_assigned_cents)
 )`;
 
 export const SALES_INDEXES = [
@@ -80,6 +83,8 @@ export type SaleRow = {
   cost_cents: number;
   service_fee_cents: number;
   payment_method: string;
+  cash_assigned_cents: number | null;
+  cash_tendered_cents: number | null;
   employee_id: string;
   created_at: string;
 };

@@ -135,6 +135,10 @@ export type Sale = {
   costCents: number;
   paymentMethod: PaymentMethod;
   payments: PaymentAllocation[];
+  /** Efectivo que cubre la venta (RN-PAG-07), en centavos. */
+  cashAssignedCents: number;
+  /** Efectivo que entrega físicamente el cliente, en centavos. */
+  cashTenderedCents: number;
   createdAt: string;
   employeeId: string;
 };
@@ -514,6 +518,17 @@ function normalizeStoreData(parsed: unknown): Data {
           : "cash";
       payments = [{ method: fallbackMethod, amountCents: totalCents }];
     }
+    const cashAssignedFromPayments = sumCents(
+      payments.filter(payment => payment.method === "cash").map(payment => payment.amountCents),
+    );
+    const cashAssignedCents =
+      typeof source.cashAssignedCents === "number" && Number.isSafeInteger(source.cashAssignedCents)
+        ? source.cashAssignedCents
+        : cashAssignedFromPayments;
+    const cashTenderedCents =
+      typeof source.cashTenderedCents === "number" && Number.isSafeInteger(source.cashTenderedCents)
+        ? source.cashTenderedCents
+        : cashAssignedCents;
     return {
       id: String(source.id ?? ""),
       code: String(source.code ?? ""),
@@ -524,6 +539,8 @@ function normalizeStoreData(parsed: unknown): Data {
       totalCents,
       paymentMethod: (source.paymentMethod ?? "cash") as PaymentMethod,
       payments,
+      cashAssignedCents,
+      cashTenderedCents,
       createdAt: String(source.createdAt ?? now()),
       employeeId: String(source.employeeId ?? ""),
     };
@@ -990,6 +1007,9 @@ export class LocalPosStore {
   createOrder(employeeId: string, input: CreateOrderInput) {
     const actor = this.hasRole(employeeId, ["admin", "cashier", "waiter"]);
     if (!input.items?.length) throw new Error("Agrega al menos un producto a la orden.");
+    if (input.paymentMethod && !["cash", "card", "transfer", "mixed"].includes(input.paymentMethod)) {
+      throw new Error(`Método de pago desconocido: ${String(input.paymentMethod)}`);
+    }
     if (input.origin === "table" && !this.data.settings.features.tables) throw new Error("El perfil actual no tiene mesas activas.");
     if (input.origin === "delivery" && !this.data.settings.features.delivery) throw new Error("El perfil actual no tiene delivery activo.");
     if (input.origin === "pickup" && !this.data.settings.features.pickup) throw new Error("El perfil actual no tiene retiro activo.");
@@ -1115,12 +1135,13 @@ export class LocalPosStore {
     this.persist();
   }
 
-  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentInput[], commandId?: string) {
+  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentInput[], commandId?: string, cashTenderedCents?: number) {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const orders = this.data.orders.filter(order => order.tableId === tableId && order.paymentStatus === "unpaid" && order.status !== "cancelled");
     if (!orders.length) throw new Error("Esta mesa no tiene comandas pendientes de cobro.");
+    // F2-17: validar y construir la venta antes de marcar órdenes o mesa.
+    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, 0, payments, cashTenderedCents);
     orders.forEach(order => { order.paymentStatus = "paid"; order.paymentMethod = paymentMethod; order.paidAt = now(); });
-    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, 0, payments);
     const table = this.data.tables.find(item => item.id === tableId);
     if (table) table.openedAt = null;
     this.audit(actor.name, "COBRO", `Cobró la mesa ${table?.name || ""} con ${paymentMethod}.`);
@@ -1147,16 +1168,17 @@ export class LocalPosStore {
     return { fromTableId, toTableId, orderIds: orders.map(order => order.id) };
   }
 
-  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentInput[], commandId?: string) {
+  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentInput[], commandId?: string, cashTenderedCents?: number) {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const delivery = this.data.deliveries.find(item => item.id === deliveryId);
     if (!delivery) throw new Error("El pedido no existe.");
     const orders = this.data.orders.filter(order => order.deliveryId === deliveryId && order.paymentStatus === "unpaid" && order.status !== "cancelled");
     if (!orders.length) throw new Error("Este pedido no tiene saldo pendiente.");
+    // F2-17: validar y construir la venta antes de marcar órdenes o delivery.
+    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, delivery.feeCents, payments, cashTenderedCents);
     orders.forEach(order => { order.paymentStatus = "paid"; order.paymentMethod = paymentMethod; order.paidAt = now(); });
     delivery.paymentStatus = "paid";
     delivery.paymentMethod = paymentMethod;
-    const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, delivery.feeCents, payments);
     this.audit(actor.name, "COBRO", `Cobró ${delivery.code} con ${paymentMethod}.`);
     const command = commandId?.trim() || randomUUID();
     const context = `${delivery.type === "delivery" ? "Delivery" : "Pickup"} ${delivery.code} · Cajero: ${actor.name}`;
@@ -1164,7 +1186,10 @@ export class LocalPosStore {
     return sale;
   }
 
-  private registerSale(actor: Employee, orderIds: string[], paymentMethod: PaymentMethod, serviceFeeCents: number, suppliedPayments?: PaymentInput[]) {
+  private registerSale(actor: Employee, orderIds: string[], paymentMethod: PaymentMethod, serviceFeeCents: number, suppliedPayments?: PaymentInput[], cashTenderedCents?: number) {
+    if (!["cash", "card", "transfer", "mixed"].includes(paymentMethod)) {
+      throw new Error(`Método de pago desconocido: ${String(paymentMethod)}`);
+    }
     const orders = this.data.orders.filter(order => orderIds.includes(order.id));
     const items = orders.flatMap(order => order.items);
     const taxRatePct = roundHalfUp(this.data.settings.taxRate * 100);
@@ -1178,7 +1203,7 @@ export class LocalPosStore {
     ]);
     const costCents = sumCents(items.map(item => item.costCents * item.qty));
     const totalCents = subtotalCents + taxCentsValue;
-    const mixedPayments = (suppliedPayments || []).flatMap(payment => {
+    const normalizeAllocation = (payment: PaymentInput): PaymentAllocation => {
       const amountCents =
         typeof payment.amountCents === "number"
           ? payment.amountCents
@@ -1186,18 +1211,46 @@ export class LocalPosStore {
             ? toCents(Number(payment.amount))
             : NaN;
       if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || !["cash", "card", "transfer"].includes(payment.method)) {
-        return [];
+        throw new Error("INVALID_PAYMENT_SPLIT: Cada aportación debe ser cash/card/transfer con importe positivo.");
       }
-      return [{ method: payment.method, amountCents, label: payment.label?.trim() || undefined }];
-    });
-    const payments: PaymentAllocation[] =
-      paymentMethod === "mixed"
-        ? mixedPayments
-        : [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amountCents: totalCents }];
+      return { method: payment.method, amountCents, label: payment.label?.trim() || undefined };
+    };
+    let payments: PaymentAllocation[];
+    if (paymentMethod === "mixed") {
+      if (!suppliedPayments?.length) {
+        throw new Error("El desglose de pago no coincide con el total de la venta.");
+      }
+      payments = suppliedPayments.map(normalizeAllocation);
+    } else if (suppliedPayments?.length) {
+      payments = suppliedPayments.map(payment => {
+        if (payment.method !== paymentMethod) {
+          throw new Error("INVALID_PAYMENT_SPLIT: Cada aportación debe corresponder al método de pago.");
+        }
+        return normalizeAllocation(payment);
+      });
+    } else {
+      payments = [{ method: paymentMethod as Exclude<PaymentMethod, "mixed">, amountCents: totalCents }];
+    }
     if (payments.length === 0) throw new Error("El desglose de pago no coincide con el total de la venta.");
     for (const payment of payments) assertIntegerCents(payment.amountCents, "amountCents");
     const paidCents = sumCents(payments.map(payment => payment.amountCents));
     if (paidCents !== totalCents) throw new Error("El desglose de pago no coincide con el total de la venta.");
+    const cashAssignedCents = sumCents(
+      payments.filter(payment => payment.method === "cash").map(payment => payment.amountCents),
+    );
+    let tenderedCents = cashAssignedCents;
+    if (cashTenderedCents !== undefined) {
+      if (!Number.isSafeInteger(cashTenderedCents) || cashTenderedCents < 0) {
+        throw new Error("INVALID_PAYMENT_SPLIT: El efectivo entregado debe ser un entero de centavos mayor o igual a cero.");
+      }
+      if (cashAssignedCents === 0 && cashTenderedCents > 0) {
+        throw new Error("INVALID_PAYMENT_SPLIT: El cobro no tiene parte en efectivo.");
+      }
+      if (cashTenderedCents < cashAssignedCents) {
+        throw new Error("INSUFFICIENT_CASH_TENDERED: El efectivo entregado no cubre la parte en efectivo de la venta.");
+      }
+      tenderedCents = cashTenderedCents;
+    }
     const sale: Sale = {
       id: randomUUID(),
       code: this.nextCode("sale", "VTA"),
@@ -1208,6 +1261,8 @@ export class LocalPosStore {
       totalCents,
       paymentMethod,
       payments,
+      cashAssignedCents,
+      cashTenderedCents: tenderedCents,
       createdAt: now(),
       employeeId: actor.id,
     };

@@ -182,8 +182,11 @@ export const V2_TABLE_DDL = [
     cost_cents        INTEGER NOT NULL DEFAULT 0 CHECK (cost_cents >= 0),
     service_fee_cents INTEGER NOT NULL DEFAULT 0 CHECK (service_fee_cents >= 0),
     payment_method    TEXT NOT NULL CHECK (payment_method IN ('cash', 'card', 'transfer', 'mixed')),
+    cash_assigned_cents INTEGER CHECK (cash_assigned_cents IS NULL OR cash_assigned_cents >= 0),
+    cash_tendered_cents INTEGER CHECK (cash_tendered_cents IS NULL OR cash_tendered_cents >= 0),
     employee_id       TEXT NOT NULL REFERENCES employees(id),
-    created_at        TEXT NOT NULL
+    created_at        TEXT NOT NULL,
+    CHECK (cash_assigned_cents IS NULL OR cash_tendered_cents IS NULL OR cash_tendered_cents >= cash_assigned_cents)
   )`,
 
   `CREATE TABLE IF NOT EXISTS sale_payments (
@@ -349,9 +352,19 @@ export const V2_VIEW_DDL = [
    FROM tables t`,
 ] as const;
 
+/** Agrega una columna a una tabla existente si aún no existe (migración aditiva idempotente). */
+function ensureColumn(db: SqliteDb, table: string, column: string, definition: string): void {
+  const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (columns.some(entry => entry.name === column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+}
+
 /** Aplica el DDL de tablas, índices y vistas v2 restantes (idempotente). */
 export function applyV2Schema(db: SqliteDb): void {
   for (const statement of V2_TABLE_DDL) db.exec(statement);
   for (const statement of V2_INDEX_DDL) db.exec(statement);
   for (const statement of V2_VIEW_DDL) db.exec(statement);
+  // F2-17: efectivo entregado vs asignado en ventas (columnas aditivas para bases existentes).
+  ensureColumn(db, "sales", "cash_assigned_cents", "INTEGER CHECK (cash_assigned_cents IS NULL OR cash_assigned_cents >= 0)");
+  ensureColumn(db, "sales", "cash_tendered_cents", "INTEGER CHECK (cash_tendered_cents IS NULL OR cash_tendered_cents >= 0)");
 }
