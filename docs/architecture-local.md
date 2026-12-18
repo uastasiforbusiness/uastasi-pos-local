@@ -26,7 +26,7 @@ Router LAN dedicado (sin internet en operación)
 ## 2. Aplicación de escritorio (Windows)
 
 - `desktop/main.cjs` inicia el servidor embebido (`dist/index.js`) y abre la ventana de caja.
-- Datos en `%APPDATA%` (userData) de la app, fuera de la carpeta de instalación: `data/uastasi-pos.local.db` (el código actual pasa `.json` y el store lo convierte a `.db`; F0 lo corrige a `.db` explícito).
+- Datos en `%APPDATA%` (userData) de la app, fuera de la carpeta de instalación: `data/uastasi-pos.local.db`.
 - PIN inicial de activación en `initial-activation.json`; se purga al completar el onboarding (`RN-CFG-02`).
 - Menú: abrir POS, abrir en navegador, mostrar direcciones LAN, autostart en Windows, ubicación de datos.
 - Comandos: `pnpm desktop:dev`, `pnpm desktop:check`, `pnpm desktop:pack:win` (instalador NSIS en `release/`), `pnpm desktop:package:dir`.
@@ -41,28 +41,32 @@ Router LAN dedicado (sin internet en operación)
 
 ### 2.1 Checklist manual F2-14/F2-15 (Electron, puerto y red)
 
-Verificación ejecutada el 17 dic 2026 en Linux:
+Usa el instalador Windows y datos de prueba. Registra la versión de Windows y el build probado. Sustituye el estado de cada ítem por «verificado manualmente el <fecha> por <quién>» solo si observas el resultado esperado.
 
-- `node --check desktop/main.cjs`: OK.
-- `findAvailablePort(pid, { strict: true })` con el puerto ocupado: lanza `El puerto <puerto> está ocupado...`; con `strict: false` deriva al siguiente puerto libre. OK.
-- Doble instancia de Electron (Windows, pendiente de confirmar en máquina con escritorio):
-  1. Abrir Uastasi POS Local (primera instancia).
-  2. Abrir de nuevo el acceso directo: la segunda instancia debe cerrarse sola y la ventana existente debe enfocarse.
-  3. Confirmar en el Administrador de tareas que hay un solo proceso servidor/Electron activo.
-- Puerto ocupado en producción embebida (pendiente de confirmar en Windows):
-  1. Detener Uastasi POS Local.
-  2. Ocupar el puerto 3000 con otro programa.
-  3. Abrir Uastasi POS Local: debe mostrar el diálogo "El puerto local ya está en uso" y no arrancar un segundo servidor sobre la misma base.
+**Doble instancia — PENDIENTE verificación en Windows**
 
-- Seguridad de red F2-15 (verificado el 17 dic 2026 en Linux): `tsc --noEmit` verde; `vitest run` 26 archivos / 274 pruebas verdes, incluidas conexión sin token/token inválido rechazadas y auditadas, rol sin permiso denegado + auditado, rol permitido OK, origen no permitido rechazado, reconexión con token y payload >1 MB → `413`.
-- Reconexión real en navegador (pendiente de confirmar en Windows/escritorio):
-  1. Iniciar sesión con PIN en una estación de navegador y recargar la página: debe restaurar la sesión con el token guardado sin pedir PIN de nuevo.
-  2. Con sesión activa, detener y reiniciar el servidor (o cortar la red unos segundos): la estación debe reconectar sola con su token y recuperar el estado.
-  3. Si el servidor reinicia con una sesión ya no válida (o se restaura un respaldo), la estación debe volver a la pantalla de PIN con aviso y sin quedar en bucle de reconexión.
-  4. Cerrar sesión: el socket debe desconectarse y no volver a conectarse hasta un nuevo login.
-  5. Abrir la app desde un origen ajeno (p. ej. archivo local o proxy): la conexión debe rechazarse con `ORIGIN_NOT_ALLOWED` en la consola del navegador.
+1. Abre Uastasi POS Local y minimiza la ventana de caja.
+2. Vuelve a abrir el acceso directo.
+3. Confirma que la primera ventana se restaura y recibe el foco. No debe aparecer otra ventana de caja ni otro servidor. Electron puede usar varios procesos auxiliares.
 
-La UI de Electron no se pudo ejecutar en este entorno Linux sin escritorio; los pasos manuales quedan para verificación en Windows.
+**Diálogo de puerto ocupado — PENDIENTE verificación en Windows**
+
+1. Cierra el POS y ocupa su puerto configurado con otro programa de prueba.
+2. Abre el POS instalado.
+3. Confirma que el diálogo nativo dice «El puerto local ya está en uso.».
+4. Cierra el diálogo. Confirma que el POS sale y no escucha en un puerto alternativo.
+5. Libera el puerto y confirma que el POS vuelve a arrancar.
+
+**Reconexión en un navegador real — PENDIENTE verificación en Windows**
+
+1. Inicia sesión desde otra estación LAN. Recarga la página y comprueba que no solicita el PIN mientras el token sea válido.
+2. Interrumpe la red de esa estación sin detener el servidor. Restablece la red y comprueba que la vista recupera el estado sin pedir PIN ni duplicar comandas.
+3. Reinicia el servidor de prueba. Las sesiones actuales viven en memoria, por lo que el token anterior deja de ser válido. Comprueba que aparece la pantalla de PIN sin un bucle de reconexión.
+4. Inicia sesión de nuevo y luego cierra sesión. Comprueba que el socket se desconecta y no vuelve a conectarse hasta el siguiente inicio de sesión.
+
+**Evidencia automática:** `pnpm desktop:check` pasó en Linux el 18 dic 2026. La comprobación previa del selector de puerto en Linux confirmó que el modo estricto devuelve un error. `server/pos/socketServer.test.ts` comprueba la reconexión a nivel de transporte. Estas pruebas no sustituyen el escritorio ni el navegador reales.
+
+**Seguimiento F3-10:** evaluar Playwright con Electron para la segunda instancia y Playwright en navegador para la reconexión. Evaluar el diálogo nativo por separado. Mantener la prueba manual en Windows si el runner no puede observarlo.
 
 ## 3. Datos y respaldos
 

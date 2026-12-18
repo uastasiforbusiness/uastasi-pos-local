@@ -64,6 +64,7 @@
 - [ ] **F3-07** Endurecimiento Electron, HTTPS local opcional y recuperación de energía (P-03, P-05, P-09)
 - [ ] **F3-08** UI perfil/feature flags + override `bar` con cocina y barra activas (P-16, P-17)
 - [ ] **F3-09** Aceptación F3: P-03, P-05, P-07, P-09, P-15..P-20, P-23, P-26..P-30
+- [ ] **F3-10** Evaluar automatización de doble instancia y reconexión con un runner de escritorio y navegador. Validar el diálogo nativo manualmente en Windows si el runner no puede observarlo. Checklist: `docs/architecture-local.md` §2.1. `pnpm desktop:check` verde en Linux; verificación de escritorio pendiente.
 
 ## F4 — Piloto La Recaída Bar
 
