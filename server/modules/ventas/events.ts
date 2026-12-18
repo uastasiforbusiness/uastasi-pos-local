@@ -28,3 +28,14 @@ export type VentasEvent = {
   type: typeof VentasEvents.SaleCompleted;
   payload: SaleCompletedPayload;
 };
+
+export type VentasEventListener = (event: VentasEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class VentasEventEmitter {
+  constructor(private readonly listener?: VentasEventListener) {}
+
+  saleCompleted(payload: SaleCompletedPayload): void {
+    this.listener?.({ type: VentasEvents.SaleCompleted, payload });
+  }
+}
