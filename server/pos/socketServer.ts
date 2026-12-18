@@ -77,6 +77,23 @@ function clearStationSessions(io: Server) {
   }
 }
 
+/** `print:jobUpdated` y `printer:statusChanged` solo los ven Caja y Admin (`RN-RT-03`). */
+const PRINT_EVENT_ROLES = new Set(["cashier", "admin"]);
+
+function receivesPrintEvents(socket: Socket) {
+  const session = socket.data.posSession as LocalSession | null;
+  return Boolean(session && PRINT_EVENT_ROLES.has(session.employee.role));
+}
+
+function broadcastPrintEvents(io: Server, store: LocalPosStore) {
+  store.setPrintEventListener(event => {
+    for (const station of Array.from(io.sockets.sockets.values())) {
+      if (!receivesPrintEvents(station)) continue;
+      station.emit(event.type, event.payload);
+    }
+  });
+}
+
 function bindAction(socket: Socket, event: string, handler: (payload: any, session: LocalSession) => unknown, store: LocalPosStore, io: Server, getSession: () => LocalSession | null) {
   socket.on(event, (payload: any, ack: Ack = () => undefined) => {
     try {
@@ -94,6 +111,7 @@ function bindAction(socket: Socket, event: string, handler: (payload: any, sessi
 export function registerPosSocket(io: Server, store: LocalPosStore) {
   const pinAttempts = new Map<string, PinAttempt>();
   const ipAttempts = new Map<string, PinAttempt>();
+  broadcastPrintEvents(io, store);
   io.on("connection", socket => {
     socket.data.posSession = null;
     const getSession = () => (socket.data.posSession as LocalSession | null) || null;
@@ -145,11 +163,11 @@ export function registerPosSocket(io: Server, store: LocalPosStore) {
     socket.on("disconnect", () => { pinAttempts.delete(pinAttemptKey(socket)); broadcastState(io, store); });
 
     bindAction(socket, "order:create", (payload, current) => store.createOrder(current.employee.id, payload), store, io, getSession);
-    bindAction(socket, "order:status", (payload, current) => store.updateOrderStatus(current.employee.id, payload.orderId, payload.status), store, io, getSession);
+    bindAction(socket, "order:status", (payload, current) => store.updateOrderStatus(current.employee.id, payload.orderId, payload.status, payload.commandId), store, io, getSession);
     bindAction(socket, "delivery:update", (payload, current) => store.updateDelivery(current.employee.id, payload.deliveryId, payload.update), store, io, getSession);
-    bindAction(socket, "table:checkout", (payload, current) => store.checkoutTable(current.employee.id, payload.tableId, payload.paymentMethod, payload.payments), store, io, getSession);
+    bindAction(socket, "table:checkout", (payload, current) => store.checkoutTable(current.employee.id, payload.tableId, payload.paymentMethod, payload.payments, payload.commandId), store, io, getSession);
     bindAction(socket, "table:transfer", (payload, current) => store.transferTable(current.employee.id, payload.fromTableId, payload.toTableId), store, io, getSession);
-    bindAction(socket, "delivery:checkout", (payload, current) => store.checkoutDelivery(current.employee.id, payload.deliveryId, payload.paymentMethod, payload.payments), store, io, getSession);
+    bindAction(socket, "delivery:checkout", (payload, current) => store.checkoutDelivery(current.employee.id, payload.deliveryId, payload.paymentMethod, payload.payments, payload.commandId), store, io, getSession);
     bindAction(socket, "cash:open", (payload, current) => store.openShift(current.employee.id, payload.openingFloat), store, io, getSession);
     bindAction(socket, "cash:move", (payload, current) => store.addCashMovement(current.employee.id, payload), store, io, getSession);
     bindAction(socket, "cash:close", (payload, current) => store.closeShift(current.employee.id, payload.countedCash), store, io, getSession);

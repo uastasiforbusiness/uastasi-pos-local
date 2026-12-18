@@ -3,8 +3,11 @@ import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createRequire } from "node:module";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { hashPin, LocalPosStore } from "./store";
+import type { PosTransaction } from "../db/client";
+import { createPrinter, setPrinterRoute, setSetting } from "../modules/configuracion/service";
+import { PrintJobsRepo } from "../modules/impresion/repo";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => { exec: (sql: string) => void; prepare: (sql: string) => { get: () => unknown; run: (...params: unknown[]) => unknown }; close: () => void };
@@ -15,6 +18,57 @@ function legacyHashPinForTest(pin: string) {
 }
 
 process.env.UASTASI_INITIAL_ADMIN_PIN = "1234";
+
+const PRINT_CONTEXT = { actorId: "emp-admin", actorName: "Administrador", updatedAt: "2026-12-18T20:00:00.000Z" };
+const DRAWER_PULSE = Buffer.from([0x1b, 0x70, 0x00, 0x19, 0xfa]);
+
+type StoreInternals = {
+  client: {
+    connection: {
+      prepare: (sql: string) => { all: (...params: unknown[]) => unknown[]; get: (...params: unknown[]) => unknown; run: (...params: unknown[]) => unknown };
+    };
+    withTransaction: <T>(fn: (tx: PosTransaction) => T) => T;
+  };
+};
+
+type PrintJobRow = {
+  printer_id: string;
+  document_type: string;
+  document_id: string;
+  command_id: string;
+  payload_json: string;
+  status: string;
+};
+
+function storeClient(store: LocalPosStore) {
+  return (store as unknown as StoreInternals).client;
+}
+
+function configurePrinters(store: LocalPosStore, stations: Array<"kitchen" | "bar" | "cashier" | "expo">) {
+  const client = storeClient(store);
+  // `printer_routes.category_id` referencia `categories` (dueño: Catálogo) aunque la ruta sea base (NULL).
+  client.connection.prepare("CREATE TABLE IF NOT EXISTS categories (id TEXT PRIMARY KEY)").run();
+  client.withTransaction(tx => {
+    for (const station of stations) {
+      const printerId = `imp-${station}`;
+      createPrinter(tx, { ...PRINT_CONTEXT, id: printerId, name: `Impresora ${station}`, ipAddress: "192.168.1.50", station, codepage: "PC858" });
+      setPrinterRoute(tx, { ...PRINT_CONTEXT, station, printerId, priority: 0, categoryId: null });
+    }
+  });
+}
+
+function printJobs(store: LocalPosStore, commandId?: string): PrintJobRow[] {
+  const db = storeClient(store).connection;
+  const sql = "SELECT printer_id, document_type, document_id, command_id, payload_json, status FROM print_jobs";
+  const rows = commandId
+    ? db.prepare(`${sql} WHERE command_id = ?`).all(commandId)
+    : db.prepare(sql).all();
+  return rows as PrintJobRow[];
+}
+
+function jobPayload(job: PrintJobRow) {
+  return JSON.parse(job.payload_json) as { bytesBase64: string; textPreview: string };
+}
 
 const tempDirectories: string[] = [];
 const openedStores: LocalPosStore[] = [];
@@ -349,5 +403,114 @@ describe("LocalPosStore", () => {
     expect(existsSync(join(directory, "pos.db"))).toBe(true);
     expect(store.publicState().settings.businessName).toBe("Local Histórico");
     expect(store.publicState().products[0]).toMatchObject({ name: "Taco histórico", type: "sellable" });
+  });
+
+  it("encola order_delta por estación y expo_ticket en la transacción del pedido sin duplicar en replay", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    configurePrinters(store, ["kitchen", "bar", "cashier", "expo"]);
+    const state = store.publicState();
+    const kitchenProduct = state.products.find(item => item.type === "sellable" && item.station === "kitchen")!;
+    const barProduct = state.products.find(item => item.type === "sellable" && item.station === "bar")!;
+    const items = [{ productId: kitchenProduct.id, qty: 1 }, { productId: barProduct.id, qty: 1 }];
+
+    store.createOrder(cashier.employee.id, { origin: "direct", items, commandId: "cmd-order-plain" });
+    expect(printJobs(store, "cmd-order-plain").map(job => job.document_type).sort()).toEqual(["order_delta", "order_delta"]);
+
+    storeClient(store).withTransaction(tx => setSetting(tx, { ...PRINT_CONTEXT, key: "print.expo_always", category: "print", value: true }));
+    store.createOrder(cashier.employee.id, { origin: "direct", items, commandId: "cmd-order-expo" });
+    const jobs = printJobs(store, "cmd-order-expo");
+    expect(jobs.map(job => job.document_type).sort()).toEqual(["expo_ticket", "order_delta", "order_delta"]);
+    expect(jobs.map(job => job.printer_id).sort()).toEqual(["imp-bar", "imp-expo", "imp-kitchen"]);
+    expect(jobs.every(job => job.status === "queued")).toBe(true);
+    const previews = jobs.map(job => jobPayload(job).textPreview);
+    expect(previews.some(text => text.includes("** COCINA **"))).toBe(true);
+    expect(previews.some(text => text.includes("** BARRA **"))).toBe(true);
+    expect(previews.some(text => text.includes("EXPO · PEDIDO COMPLETO"))).toBe(true);
+
+    store.createOrder(cashier.employee.id, { origin: "direct", items, commandId: "cmd-order-expo" });
+    expect(printJobs(store, "cmd-order-expo")).toHaveLength(3);
+  });
+
+  it("revierte la comanda completa si falla el encolado de impresión", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    configurePrinters(store, ["kitchen"]);
+    const product = store.publicState().products.find(item => item.type === "sellable" && item.station === "kitchen")!;
+    const savedOrders = () => {
+      const row = storeClient(store).connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload: string };
+      return (JSON.parse(row.payload) as { orders: unknown[] }).orders.length;
+    };
+    const before = savedOrders();
+
+    const spy = vi.spyOn(PrintJobsRepo.prototype, "enqueue").mockImplementation(() => {
+      throw new Error("fallo de impresión simulado");
+    });
+    try {
+      expect(() => store.createOrder(cashier.employee.id, { origin: "direct", items: [{ productId: product.id, qty: 1 }], commandId: "cmd-fail" })).toThrow("fallo de impresión simulado");
+    } finally {
+      spy.mockRestore();
+    }
+    expect(printJobs(store, "cmd-fail")).toHaveLength(0);
+    expect(savedOrders()).toBe(before);
+  });
+
+  it("encola void_ticket al cancelar una comanda en la misma transacción", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    configurePrinters(store, ["kitchen"]);
+    const product = store.publicState().products.find(item => item.type === "sellable" && item.station === "kitchen")!;
+    const created = store.createOrder(cashier.employee.id, { origin: "direct", items: [{ productId: product.id, qty: 1 }], commandId: "cmd-cancel-order" });
+
+    store.updateOrderStatus(admin.employee.id, created.orderIds[0]!, "cancelled", "cmd-cancel");
+    const jobs = printJobs(store, "cmd-cancel");
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ document_type: "void_ticket", document_id: created.orderIds[0], printer_id: "imp-kitchen", status: "queued" });
+    const preview = jobPayload(jobs[0]!).textPreview;
+    expect(preview).toContain("ANULACIÓN");
+    expect(preview).toContain("Sin motivo");
+
+    expect(() => store.updateOrderStatus(admin.employee.id, created.orderIds[0]!, "cancelled", "cmd-cancel")).toThrow("no está permitido");
+    expect(printJobs(store, "cmd-cancel")).toHaveLength(1);
+  });
+
+  it("encola sale_ticket con pulso de cajón al cobrar en efectivo", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    configurePrinters(store, ["kitchen", "cashier"]);
+    const state = store.publicState();
+    const product = state.products.find(item => item.type === "sellable" && item.station === "kitchen")!;
+    const table = state.tables[0]!;
+    store.createOrder(cashier.employee.id, { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }], commandId: "cmd-table-order" });
+    const sale = store.checkoutTable(cashier.employee.id, table.id, "cash", undefined, "cmd-table-checkout");
+    const jobs = printJobs(store, "cmd-table-checkout");
+
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ document_type: "sale_ticket", document_id: sale.id, printer_id: "imp-cashier", status: "queued" });
+    const payload = jobPayload(jobs[0]!);
+    expect(Buffer.from(payload.bytesBase64, "base64").includes(DRAWER_PULSE)).toBe(true);
+    expect(payload.textPreview).toContain(sale.code);
+    expect(payload.textPreview).toContain(`${table.name} · Cajero: María Caja`);
+    expect(payload.textPreview).toContain("Efectivo");
+  });
+
+  it("encola sale_ticket y delivery_ticket al cobrar delivery y omite el pulso si no hay efectivo", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    configurePrinters(store, ["kitchen", "cashier"]);
+    const product = store.publicState().products.find(item => item.type === "sellable" && item.station === "kitchen")!;
+    const created = store.createOrder(cashier.employee.id, { origin: "delivery", customerName: "Juan Pérez", phone: "5550001111", address: "Calle 1 #23", items: [{ productId: product.id, qty: 1 }], commandId: "cmd-delivery-order" });
+    const sale = store.checkoutDelivery(cashier.employee.id, created.deliveryId!, "card", undefined, "cmd-delivery-checkout");
+    const jobs = printJobs(store, "cmd-delivery-checkout");
+
+    expect(jobs.map(job => job.document_type).sort()).toEqual(["delivery_ticket", "sale_ticket"]);
+    expect(jobs.every(job => job.printer_id === "imp-cashier")).toBe(true);
+    for (const job of jobs) {
+      expect(Buffer.from(jobPayload(job).bytesBase64, "base64").includes(DRAWER_PULSE)).toBe(false);
+    }
+    const previews = jobs.map(job => jobPayload(job).textPreview);
+    expect(previews.some(text => text.includes("** DELIVERY **") && text.includes("Juan Pérez"))).toBe(true);
+    expect(previews.some(text => text.includes(sale.code) && text.includes("Delivery DEL-"))).toBe(true);
   });
 });

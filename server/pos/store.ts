@@ -1,7 +1,21 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, resolve } from "node:path";
-import { openDatabase, type PosDbClient } from "../db/client";
+import { openDatabase, type PosDbClient, type PosTransaction } from "../db/client";
+import { applyCoreSchema } from "../db/migrations";
+import {
+  ConfiguracionError,
+  DEFAULT_ACTIVE_PROFILE,
+  getActiveProfile,
+  getSetting,
+  resolvePrinterRoute,
+  resolveProfileFeatureFlags,
+} from "../modules/configuracion/service";
+import { PrintEvents, type PrintEvent } from "../modules/impresion/events";
+import { PrintJobsRepo } from "../modules/impresion/repo";
+import { createPrintService, createSqlitePrinterRegistry, type EnqueueJobInput, type PrintService } from "../modules/impresion/service";
+import { render, type ExpoTicketData } from "../modules/impresion/templates";
+import type { DocumentType, PrintDoc, PrinterStation } from "../modules/impresion/types";
 
 export type Role = "admin" | "cashier" | "waiter" | "kitchen" | "courier";
 export type Station = "kitchen" | "bar";
@@ -183,9 +197,58 @@ export type CreateOrderInput = {
   note?: string;
   items: Array<{ productId: string; qty: number; note?: string }>;
   paymentMethod?: PaymentMethod;
+  /** Idempotencia de los jobs de impresión de este comando (`RN-IMP-02`). */
+  commandId?: string;
 };
 
 const roundMoney = (value: number) => Math.round((value + Number.EPSILON) * 100) / 100;
+/** Dinero en centavos enteros para las plantillas de impresión (`RN-DAT-01`). */
+const toCents = (value: number) => Math.round((value + Number.EPSILON) * 100);
+/** Hora local `hh:mm` para las plantillas de comandas y tickets. */
+const hhmm = (iso: string) => {
+  const date = new Date(iso);
+  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+};
+const PAYMENT_TICKET_LABELS: Record<string, string> = { cash: "Efectivo", card: "Tarjeta", transfer: "Transferencia" };
+const paymentTicketLabel = (payment: PaymentAllocation) => {
+  const method = PAYMENT_TICKET_LABELS[payment.method] || payment.method;
+  return payment.label ? `${payment.label} · ${method}` : method;
+};
+
+type TicketLine = { qty: number; name: string; totalCents: number; note?: string };
+
+/** Une los ítems de varias comandas en líneas de ticket por producto. */
+function aggregateTicketLines(orders: Order[]): TicketLine[] {
+  const lines = new Map<string, TicketLine>();
+  for (const order of orders) {
+    for (const item of order.items) {
+      const existing = lines.get(item.productId);
+      if (existing) {
+        existing.qty += item.qty;
+        existing.totalCents += toCents(item.price * item.qty);
+        if (item.note) existing.note = existing.note ? `${existing.note}; ${item.note}` : item.note;
+      } else {
+        lines.set(item.productId, { qty: item.qty, name: item.name, totalCents: toCents(item.price * item.qty), note: item.note });
+      }
+    }
+  }
+  return Array.from(lines.values());
+}
+
+/** Conexión síncrona que comparten el store y los repositorios de los módulos. */
+type StoreDb = PosTransaction["connection"];
+
+/** Job de impresión pendiente de encolar en la transacción de la mutación (`RN-IMP-02`). */
+type PrintJobPlan = {
+  commandId: string;
+  station: PrinterStation;
+  documentType: DocumentType;
+  documentId: string;
+  openDrawer?: boolean;
+  /** Se evalúa dentro de la transacción; `null` omite el job (p. ej. expo desactivado). */
+  build: (db: StoreDb) => PrintDoc | null;
+};
+
 const now = () => new Date().toISOString();
 const profileDefaults: Record<BusinessProfile, { label: string; features: BusinessFeatures }> = {
   taqueria: { label: "Taquería / comida rápida", features: { tables: false, delivery: true, pickup: true, kitchenStation: true, barStation: false } },
@@ -302,6 +365,10 @@ export class LocalPosStore {
   private readonly startedAt = now();
   private connectedStations = 0;
   private serverPort = 3000;
+  /** Reenvía cada evento de impresión al suscriptor único (Socket.io). */
+  private readonly printEvents = new PrintEvents(event => this.printEventListener?.(event));
+  private printEventListener: ((event: PrintEvent) => void) | null = null;
+  private printService: PrintService | null = null;
 
   constructor(dataPath = process.env.POS_DATA_FILE || resolve(process.cwd(), "data", "uastasi-pos.local.db")) {
     this.dataPath = dataPath.endsWith(".json") ? dataPath.replace(/\.json$/i, ".db") : dataPath;
@@ -311,6 +378,17 @@ export class LocalPosStore {
   close() {
     this.client?.close();
     this.client = null;
+    this.printService = null;
+  }
+
+  /** Gateway de tiempo real: Socket.io se suscribe a `print:jobUpdated` / `printer:statusChanged` (`RN-RT-03`). */
+  setPrintEventListener(listener: ((event: PrintEvent) => void) | null) {
+    this.printEventListener = listener;
+  }
+
+  /** Emisor de eventos de impresión (worker ESC/POS o pruebas). */
+  getPrintEvents(): PrintEvents {
+    return this.printEvents;
   }
 
   initialize() {
@@ -342,16 +420,30 @@ export class LocalPosStore {
     }
   }
 
-  private persist() {
+  private persist(printJobs: PrintJobPlan[] = []) {
     if (!this.client) this.openDatabase();
-    this.client!.withTransaction(({ connection }) => {
-      connection.prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updatedAt = excluded.updatedAt").run(JSON.stringify(this.data), now());
+    this.client!.withTransaction(tx => {
+      tx.connection.prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updatedAt = excluded.updatedAt").run(JSON.stringify(this.data), now());
+      this.enqueuePrintJobs(tx, printJobs);
     });
   }
 
   private openDatabase() {
     this.client = openDatabase(this.dataPath);
     this.client.connection.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+    applyCoreSchema(this.client.connection);
+    this.printService = this.createPrintService(this.client.connection);
+  }
+
+  private createPrintService(db: StoreDb): PrintService {
+    // `PrintJobsRepo` declara su propia interfaz de conexión; en ejecución es la misma `DatabaseSync` compartida.
+    const repo = new PrintJobsRepo(db as unknown as ConstructorParameters<typeof PrintJobsRepo>[0]);
+    repo.ensureSchema();
+    return createPrintService({
+      repo,
+      printers: createSqlitePrinterRegistry(db),
+      events: this.printEvents,
+    });
   }
 
   private loadLegacyJson(): Data | null {
@@ -625,6 +717,7 @@ export class LocalPosStore {
       this.data.inventoryMovements.unshift({ id: randomUUID(), productId: ingredient.id, productName: ingredient.name, type: "sale", qty: -qty, reason: "Consumo por receta", createdAt: now(), employeeId, resultingStock: ingredient.stock });
     }
     const orderIds: string[] = [];
+    const createdOrders: Order[] = [];
     for (const [station, items] of Array.from(groups.entries())) {
       const order: Order = {
         id: randomUUID(), code: this.nextCode("order", "ORD"), groupId, origin: input.origin, station, status: "pending",
@@ -634,24 +727,28 @@ export class LocalPosStore {
       };
       this.data.orders.unshift(order);
       orderIds.push(order.id);
+      createdOrders.push(order);
     }
     if (input.paymentMethod) this.registerSale(actor, orderIds, input.paymentMethod, delivery?.fee || 0);
     this.audit(actor.name, "ORDEN", `Creó ${orderIds.length} comanda(s) para ${input.origin}.`);
-    this.persist();
+    const commandId = input.commandId?.trim() || randomUUID();
+    this.persist(this.orderPrintPlans(createdOrders, commandId));
     return { orderIds, deliveryId: delivery?.id || null };
   }
 
-  updateOrderStatus(employeeId: string, orderId: string, status: OrderStatus) {
+  updateOrderStatus(employeeId: string, orderId: string, status: OrderStatus, commandId?: string) {
     const actor = this.hasRole(employeeId, ["admin", "kitchen"]);
     const order = this.data.orders.find(item => item.id === orderId);
     if (!order) throw new Error("La comanda ya no existe.");
     const allowed: Record<OrderStatus, OrderStatus[]> = { pending: ["preparing", "cancelled"], preparing: ["ready"], ready: ["delivered"], delivered: [], cancelled: [] };
     if (!allowed[order.status].includes(status)) throw new Error("Ese cambio de estado no está permitido.");
+    const alreadyPrepared = order.status === "ready" || order.status === "delivered";
     if (status === "cancelled") this.restoreOrderStock(order, employeeId);
     order.status = status;
     if (order.deliveryId) this.syncDeliveryFromOrders(order.deliveryId);
     this.audit(actor.name, "KDS", `${order.code} cambió a ${status}.`);
-    this.persist();
+    const command = commandId?.trim() || randomUUID();
+    this.persist(status === "cancelled" ? [this.voidPlan(order, actor, alreadyPrepared, command)] : []);
   }
 
   updateDelivery(employeeId: string, deliveryId: string, input: { status?: Delivery["status"]; courierId?: string | null }) {
@@ -674,7 +771,7 @@ export class LocalPosStore {
     this.persist();
   }
 
-  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[]) {
+  checkoutTable(employeeId: string, tableId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[], commandId?: string) {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const orders = this.data.orders.filter(order => order.tableId === tableId && order.paymentStatus === "unpaid" && order.status !== "cancelled");
     if (!orders.length) throw new Error("Esta mesa no tiene comandas pendientes de cobro.");
@@ -683,7 +780,8 @@ export class LocalPosStore {
     const table = this.data.tables.find(item => item.id === tableId);
     if (table) table.openedAt = null;
     this.audit(actor.name, "COBRO", `Cobró la mesa ${table?.name || ""} con ${paymentMethod}.`);
-    this.persist();
+    const command = commandId?.trim() || randomUUID();
+    this.persist([this.salePlan(sale, orders, `${table?.name ?? "Mostrador"} · Cajero: ${actor.name}`, command)]);
     return sale;
   }
 
@@ -705,7 +803,7 @@ export class LocalPosStore {
     return { fromTableId, toTableId, orderIds: orders.map(order => order.id) };
   }
 
-  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[]) {
+  checkoutDelivery(employeeId: string, deliveryId: string, paymentMethod: PaymentMethod, payments?: PaymentAllocation[], commandId?: string) {
     const actor = this.hasRole(employeeId, ["admin", "cashier"]);
     const delivery = this.data.deliveries.find(item => item.id === deliveryId);
     if (!delivery) throw new Error("El pedido no existe.");
@@ -716,7 +814,9 @@ export class LocalPosStore {
     delivery.paymentMethod = paymentMethod;
     const sale = this.registerSale(actor, orders.map(order => order.id), paymentMethod, delivery.fee, payments);
     this.audit(actor.name, "COBRO", `Cobró ${delivery.code} con ${paymentMethod}.`);
-    this.persist();
+    const command = commandId?.trim() || randomUUID();
+    const context = `${delivery.type === "delivery" ? "Delivery" : "Pickup"} ${delivery.code} · Cajero: ${actor.name}`;
+    this.persist([this.salePlan(sale, orders, context, command), this.deliveryPlan(delivery, sale, orders, command)]);
     return sale;
   }
 
@@ -855,6 +955,184 @@ export class LocalPosStore {
     this.persist();
     const { pinHash: _pinHash, ...publicEmployee } = employee;
     return publicEmployee;
+  }
+
+  private enqueuePrintJobs(tx: PosTransaction, plans: PrintJobPlan[]) {
+    if (!plans.length) return;
+    const db = tx.connection;
+    const service = this.printService ?? (this.printService = this.createPrintService(db));
+    const byCommand = new Map<string, EnqueueJobInput[]>();
+    for (const plan of plans) {
+      const doc = plan.build(db);
+      if (!doc) continue;
+      const printerId = this.resolveRoute(db, plan.station);
+      if (!printerId) continue;
+      const jobs = byCommand.get(plan.commandId) ?? [];
+      jobs.push({
+        printerId,
+        documentType: plan.documentType,
+        documentId: plan.documentId,
+        doc: plan.openDrawer ? { ...doc, openDrawer: true } : doc,
+      });
+      byCommand.set(plan.commandId, jobs);
+    }
+    for (const [commandId, jobs] of Array.from(byCommand.entries())) service.enqueueJobs(commandId, jobs);
+  }
+
+  /** Ruta base (`category_id = NULL`); sin impresora activa se omite el job sin bloquear la venta. */
+  private resolveRoute(db: StoreDb, station: PrinterStation): string | null {
+    try {
+      return resolvePrinterRoute(db, { categoryId: null, categoryStation: station }).printerId;
+    } catch (error) {
+      if (error instanceof ConfiguracionError && error.code === "MISSING_PRINTER") return null;
+      throw error;
+    }
+  }
+
+  private orderPrintPlans(orders: Order[], commandId: string): PrintJobPlan[] {
+    const plans: PrintJobPlan[] = orders.map((order, index): PrintJobPlan => {
+      const delivery = order.deliveryId ? this.data.deliveries.find(item => item.id === order.deliveryId) : undefined;
+      return {
+        commandId,
+        station: order.station,
+        documentType: "order_delta",
+        documentId: order.id,
+        build: () => render("order_delta", {
+          station: order.station,
+          orderId: order.code,
+          tableLabel: order.tableName ?? undefined,
+          waiterName: order.createdBy,
+          sentAt: hhmm(order.createdAt),
+          sendNumber: index + 1,
+          items: order.items.map(item => ({ qty: item.qty, name: item.name, note: item.note })),
+          orderNote: order.note || undefined,
+          channel: delivery ? { id: delivery.code, customerName: delivery.customerName, channel: delivery.type } : undefined,
+        }),
+      };
+    });
+    const first = orders[0];
+    if (first) {
+      plans.push({
+        commandId,
+        station: "expo",
+        documentType: "expo_ticket",
+        documentId: first.id,
+        build: db => (this.expoAlwaysEnabled(db) ? render("expo_ticket", this.expoTicketData(orders)) : null),
+      });
+    }
+    return plans;
+  }
+
+  private expoAlwaysEnabled(db: StoreDb): boolean {
+    const profile = getActiveProfile(db)?.id ?? DEFAULT_ACTIVE_PROFILE;
+    if (!resolveProfileFeatureFlags(db, profile)["expo.enabled"]) return false;
+    return getSetting(db, "print.expo_always")?.value === true;
+  }
+
+  private expoTicketData(orders: Order[]): ExpoTicketData {
+    const first = orders[0]!;
+    const delivery = first.deliveryId ? this.data.deliveries.find(item => item.id === first.deliveryId) : undefined;
+    const groups = (["kitchen", "bar"] as const)
+      .map(station => ({
+        station,
+        items: orders
+          .filter(order => order.station === station)
+          .flatMap(order => order.items.map(item => ({ qty: item.qty, name: item.name, note: item.note }))),
+      }))
+      .filter(group => group.items.length > 0);
+    return {
+      orderId: first.code,
+      tableLabel: first.tableName ?? undefined,
+      createdAt: hhmm(first.createdAt),
+      customerLabel: first.tableName ?? first.customerName,
+      waiterName: first.createdBy,
+      groups,
+      totalItems: orders.reduce((total, order) => total + order.items.reduce((sum, item) => sum + item.qty, 0), 0),
+      sentAt: hhmm(first.createdAt),
+      groupId: first.groupId.slice(0, 4),
+      channel: delivery
+        ? { customerName: delivery.customerName, channel: delivery.type, address: delivery.type === "delivery" ? delivery.address : undefined }
+        : undefined,
+    };
+  }
+
+  private voidPlan(order: Order, actor: Employee, alreadyPrepared: boolean, commandId: string): PrintJobPlan {
+    const delivery = order.deliveryId ? this.data.deliveries.find(item => item.id === order.deliveryId) : undefined;
+    return {
+      commandId,
+      station: order.station,
+      documentType: "void_ticket",
+      documentId: order.id,
+      build: () => render("void_ticket", {
+        orderId: order.code,
+        station: order.station,
+        tableLabel: order.tableName ?? undefined,
+        occurredAt: hhmm(now()),
+        cancelledBy: { name: actor.name, role: actor.role },
+        items: order.items.map(item => ({ qty: item.qty, name: item.name, note: item.note })),
+        alreadyPrepared,
+        channel: delivery ? { id: delivery.code, customerName: delivery.customerName } : undefined,
+      }),
+    };
+  }
+
+  private salePlan(sale: Sale, orders: Order[], context: string, commandId: string): PrintJobPlan {
+    return {
+      commandId,
+      station: "cashier",
+      documentType: "sale_ticket",
+      documentId: sale.id,
+      openDrawer: sale.payments.some(payment => payment.method === "cash"),
+      build: () => render("sale_ticket", {
+        business: { name: this.data.settings.businessName, legend: this.data.settings.ticketDisclaimer },
+        saleId: sale.code,
+        date: new Date(sale.createdAt),
+        context,
+        items: aggregateTicketLines(orders),
+        subtotalCents: toCents(sale.subtotal),
+        taxCents: toCents(sale.tax),
+        taxRatePct: Math.round(this.data.settings.taxRate * 100),
+        totalCents: toCents(sale.total),
+        payments: this.ticketPayments(sale),
+      }),
+    };
+  }
+
+  private deliveryPlan(delivery: Delivery, sale: Sale, orders: Order[], commandId: string): PrintJobPlan {
+    return {
+      commandId,
+      station: "cashier",
+      documentType: "delivery_ticket",
+      documentId: delivery.id,
+      build: db => render("delivery_ticket", {
+        channel: delivery.type,
+        deliveryId: delivery.code,
+        createdAt: new Date(delivery.createdAt),
+        customer: {
+          name: delivery.customerName,
+          phone: delivery.phone,
+          address: delivery.type === "delivery" ? delivery.address : undefined,
+        },
+        items: aggregateTicketLines(orders).map(line => ({ qty: line.qty, name: line.name, note: line.note })),
+        shippingCents: toCents(delivery.fee),
+        subtotalCents: toCents(sale.subtotal),
+        taxCents: toCents(sale.tax),
+        taxRatePct: Math.round(this.data.settings.taxRate * 100),
+        totalCents: toCents(sale.total),
+        payments: this.ticketPayments(sale),
+        paid: true,
+        packingNotes: this.settingText(db, "print.packing_notes"),
+      }),
+    };
+  }
+
+  private ticketPayments(sale: Sale) {
+    return sale.payments.map(payment => ({ label: paymentTicketLabel(payment), amountCents: toCents(payment.amount) }));
+  }
+
+  private settingText(db: StoreDb, key: string): string | undefined {
+    const value = getSetting(db, key)?.value;
+    return typeof value === "string" && value.trim() ? value : undefined;
   }
 
   private restoreOrderStock(order: Order, employeeId: string) {

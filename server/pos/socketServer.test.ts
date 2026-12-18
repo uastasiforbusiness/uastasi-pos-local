@@ -284,4 +284,49 @@ describe("Socket.io POS local", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     spy.mockRestore();
   });
+
+  it("emite eventos de impresión solo a caja y admin, no a cocina ni estaciones anónimas", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-print-events-"));
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    bootstrapStore(store);
+    const server = createServer();
+    const io = new SocketServer(server, { transports: ["websocket"] });
+    registerPosSocket(io, store);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const url = `http://127.0.0.1:${port}`;
+    const admin = createClient(url, { transports: ["websocket"], forceNew: true });
+    const cashier = createClient(url, { transports: ["websocket"], forceNew: true });
+    const kitchen = createClient(url, { transports: ["websocket"], forceNew: true });
+    const anonymous = createClient(url, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => { admin.disconnect(); cashier.disconnect(); kitchen.disconnect(); anonymous.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+    await Promise.all([connected(admin), connected(cashier), connected(kitchen), connected(anonymous)]);
+    await emit(admin, "auth:pin", { pin: "1234" });
+    await emit(cashier, "auth:pin", { pin: "2222" });
+    await emit(kitchen, "auth:pin", { pin: "4444" });
+
+    const received = { admin: [] as unknown[], cashier: [] as unknown[], kitchen: [] as unknown[], anonymous: [] as unknown[] };
+    for (const [name, socket] of Object.entries({ admin, cashier, kitchen, anonymous })) {
+      socket.on("print:jobUpdated", payload => received[name as keyof typeof received].push(payload));
+      socket.on("printer:statusChanged", payload => received[name as keyof typeof received].push(payload));
+    }
+    const cashierJob = new Promise<unknown>(resolve => cashier.once("print:jobUpdated", resolve));
+    const cashierStatus = new Promise<unknown>(resolve => cashier.once("printer:statusChanged", resolve));
+
+    store.getPrintEvents().jobUpdated({ jobId: "job-1", printerId: "imp-kitchen", status: "queued", commandId: "cmd-1" });
+    store.getPrintEvents().printerStatusChanged({ printerId: "imp-kitchen", status: "online" });
+
+    // La acción posterior difunde `pos:state` a todas las estaciones; cuando cocina
+    // lo recibe, cualquier evento de impresión previo ya habría llegado si le correspondiera.
+    const kitchenState = nextState(kitchen);
+    await emit(cashier, "cash:open", { openingFloat: 0 });
+    await Promise.all([cashierJob, cashierStatus, kitchenState]);
+
+    expect(received.admin).toHaveLength(2);
+    expect(received.cashier).toHaveLength(2);
+    expect(received.kitchen).toHaveLength(0);
+    expect(received.anonymous).toHaveLength(0);
+  });
 });
