@@ -24,3 +24,17 @@ export type MesasEvent = {
   type: typeof MesasEvents.TablesUpdated;
   payload: TablesUpdatedPayload;
 };
+
+export type MesasEventListener = (event: MesasEvent) => void;
+
+/**
+ * Emisor tipado del módulo. El servicio solo lo invoca; los consumidores se
+ * conectan por listener (el outbox/gateway es de Tiempo Real, F2-08).
+ */
+export class MesasEventEmitter {
+  constructor(private readonly listener?: MesasEventListener) {}
+
+  tablesUpdated(payload: TablesUpdatedPayload): void {
+    this.listener?.({ type: MesasEvents.TablesUpdated, payload });
+  }
+}
