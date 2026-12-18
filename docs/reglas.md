@@ -4,12 +4,12 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.13 — Final |
+| **Versión** | 1.14 — Final |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
 | **Estado** | Aprobado para implementación |
-| **Documento complementario** | `docs/modulo-configuracion.md` v1.8 · `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
+| **Documento complementario** | `docs/modulo-configuracion.md` v1.9 · `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
 
@@ -530,8 +530,8 @@ La especificación implementable (DDL, worker, comandos ESC/POS, backoff, planti
 
 ### 6.15 Escritorio Electron / kiosk 🟡
 
-- **RN-ELE-01**: Cumplir checklist oficial Electron: `contextIsolation:true`, sandbox, `nodeIntegration:false`, CSP `script-src 'self'`, limitar navegación y creación de ventanas, validar `sender` de todo IPC, no exponer `ipcRenderer` crudo, fuses `runAsNode`/`nodeCliInspect` off, versión actual [3]. *(Parcial: isolation/nodeIntegration correctos; faltan window-open handler, guardas de navegación, CSP.)*
-- **RN-ELE-02**: Single-instance lock; watchdog que reinicia el server si crashea; autostart en Windows (ya existe ✅).
+- **RN-ELE-01**: Cumplir checklist oficial Electron: `contextIsolation:true`, sandbox, `nodeIntegration:false`, CSP `script-src 'self'`, limitar navegación y creación de ventanas, validar `sender` de todo IPC, no exponer `ipcRenderer` crudo, fuses `runAsNode`/`nodeCliInspect` off, versión actual [3]. **Implementado F3-07:** `sandbox:true` + `contextIsolation:true` + `nodeIntegration:false`, preload mínimo con `contextBridge` (sin `ipcRenderer` crudo), CSP HTTP `script-src 'self'` sin `'unsafe-eval'` en producción, `setWindowOpenHandler` y guardas `will-navigate`/`will-redirect` que solo permiten localhost con log de bloqueos, validación de `senderFrame.url` en IPC, y fuses de empaquetado (`runAsNode`, `enableNodeOptionsEnvironmentVariable`, `enableNodeCliInspectArguments` off). Verificación visual del escritorio queda en el checklist manual de Windows (`docs/architecture-local.md` §2.1).
+- **RN-ELE-02**: Single-instance lock; watchdog que reinicia el server si crashea; autostart en Windows (ya existe ✅). **Implementado F3-07:** el servidor corre en un `utilityProcess` hijo; el watchdog lo reinicia ante salida inesperada y muestra error fatal tras 3 reinicios consecutivos sin estabilidad.
 - **RN-ELE-03**: Datos fuera de la carpeta de instalación (userData) (ya existe ✅); instalación dañada muestra diálogo claro (ya existe ✅).
 - **RN-ELE-04**: El popup de ticket HTML actual debe desaparecer cuando exista impresión ESC/POS; mientras tanto, controlar `setWindowOpenHandler`.
 - **RN-ELE-05**: Estaciones navegador en kiosk; si se usa impresión de navegador transitoria, Chrome `--kiosk-printing` con márgenes None, escala 100 %, encabezados/pies off [4].
@@ -652,7 +652,7 @@ PIN scrypt + sal por empleado, rate limit de login por dispositivo/IP, permisos 
 
 ### 11.2 Sesiones
 
-Persistencia en SQLite + expiración por jornada + idle timeout (§6.12). HTTPS local opcional con certificado autogenerado (F3).
+Persistencia en SQLite + expiración por jornada + idle timeout (§6.12). HTTPS local opcional con certificado autogenerado (F3). **Implementado F3-07:** `settings.https.enabled` (default `false`) y `settings.https.port` (default `3443`); certificado autofirmado con SAN `localhost`, `127.0.0.1`, `::1` y las IPv4 LAN detectadas, guardado en `certs/` junto a la base; si el certificado o el puerto fallan, el servidor arranca en HTTP con advertencia sin bloquear. Es un certificado autofirmado, no de una CA pública: el navegador debe aceptar la excepción o confiar en él; Electron acepta solo errores de certificado de localhost/127.0.0.1.
 
 ### 11.3 Minimización de scope PCI
 
@@ -665,6 +665,9 @@ Checklist §6.15; router dedicado sin internet; IPs fijas por reserva DHCP; fire
 - **Socket.io:** CORS con lista blanca (`POS_ALLOWED_ORIGINS`; por defecto `http://localhost:*` y `http://127.0.0.1:*`, más las IPs locales y el host configurado del servidor). El origen comodín es error de arranque en producción. Token de sesión obligatorio en el handshake.
 - **HTTP:** cuerpo JSON y urlencoded limitado a 1 MB (`413` si se excede). Los headers `x-actor-*` / `x-pos-actor` se ignoran en tRPC, Express y Socket.io.
 - **Identidad tRPC:** en producción `ctx.actor` solo se resuelve desde el Bearer token de sesión; cualquier actor inyectado en el contexto o en headers se ignora.
+- **CSP y cabeceras (F3-07):** todas las respuestas HTTP llevan `Content-Security-Policy` (`default-src 'self'; script-src 'self'` sin `'unsafe-eval'` en producción), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY` y `Referrer-Policy: no-referrer`. En desarrollo Vite puede usar estilos/scripts inline de HMR, pero nunca `'unsafe-eval'`.
+- **HTTPS local (F3-07):** opcional y apagado por defecto; si está activo y falla el certificado o el puerto, hay fallback a HTTP con warning. Socket.io agrega orígenes `https://localhost:*`, `https://127.0.0.1:*` y `https://<IP LAN>:*` cuando HTTPS está activo.
+- **Recuperación de energía (F3-07):** `server/db/recovery.test.ts` mata con `SIGKILL` un escritor con transacción abierta (P-05), un servidor real en mitad de turno (P-03) y verifica que `restoreBackup` invalida sesiones persistidas (P-09).
 
 ---
 
@@ -742,9 +745,10 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.9 | 18 dic 2026 | F3-03: `RN-KDS-08` implementada: presencia KDS por heartbeat/ack en `kds_acks.updated_at` y sockets activos, `kds:heartbeat`, umbral `kds.offline_threshold_seconds` (default 90 s), fallback `order_delta` idempotente con aviso `kds:fallback_activated` a Caja/Admin, auditoría `kds:fallback_activated` con `station_id` y comportamiento `missing_printer` documentado |
 | 1.10 | 18 dic 2026 | F3-04: `RN-BAK-01/02/03` completadas: job automático cada `backups.interval_minutes` (default 15 min) con `wal_checkpoint(TRUNCATE)` + copia verificada `auto-<timestamp>.db`, reintentos con backoff y ejecución de pendiente al arrancar; respaldos `pre-close`/`post-close` al cierre de turno; copia diaria atómica a `external_path` con advertencia/reintento; health reporta DB, cola de impresión, última migración v2, respaldos local/auto/externo >24 h como advertencia; `restore:completed` y preservación `.bak` antes del swap |
 | 1.11 | 18 dic 2026 | F3-05: onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" auditado (`onboarding_bypass`), purga del PIN inicial, modo consulta tras completar, evento `onboarding:completed`, P-23 (estación activa sin impresora) y P-29 (estación con comandas abiertas `STATION_IN_USE`); `RN-CFG-02/04` actualizadas |
+| 1.14 | 18 dic 2026 | F3-07: Electron endurecido (watchdog en utilityProcess con reinicio/fatal tras 3 fallos, `setWindowOpenHandler`, guardas de navegación, CSP estricta, sandbox/preload seguro, validación IPC, fuses), HTTPS local opcional (`settings.https.enabled=false`, puerto 3443, certificado autofirmado con SAN y fallback HTTP con warning) y pruebas P-03/P-05/P-09 de reinicio y corte abrupto; `RN-ELE-01/02` y §11.2/§11.4 actualizadas |
 | 1.13 | 18 dic 2026 | F3-08: perfil y feature flags con coherencia antes de guardar (impresoras, comandas pendientes y estaciones en uso), override La Recaída `bar` con cocina y barra activas, `PENDING_ORDERS_EXIST` al cambiar de perfil con comandas (`P-17`), redirección runtime de estaciones y `expo.enabled`/`expo_ticket`, payloads de eventos `profile:changed { from, to, actor_id }` y `featureFlags:updated { flags_diff, actor_id }` por Socket.io a Admin/Caja/Mesero/Cocina; `RN-CFG-03` actualizada |
 | 1.12 | 18 dic 2026 | F3-06: retención de auditoría ≥365 (`RETENTION_BELOW_MINIMUM`, P-26), exportación CSV filtrada sin secretos (P-30), visor paginado, señales de fraude con umbrales y referencias a `audit_log`, estructura `archive/audit-YYYYMM.jsonl` (job F3-06b post-piloto); `RN-AUD-02/03` actualizadas |
 
 ---
 
-*Fin del documento v1.13. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.14. Toda modificación se versiona aquí antes de tocarse el código.*

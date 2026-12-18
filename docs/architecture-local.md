@@ -1,6 +1,6 @@
 # Arquitectura local — Puente de documentación
 
-> **Estado:** documento puente. La fuente de verdad normativa es `docs/reglas.md` v1.3. El inventario real del código está en `docs/estado-actual-codigo.md`. Este archivo conserva solo la información operativa de red y Windows que antes vivía en el README.
+> **Estado:** documento puente. La fuente de verdad normativa es `docs/reglas.md` v1.14. El inventario real del código está en `docs/estado-actual-codigo.md`. Este archivo conserva solo la información operativa de red y Windows que antes vivía en el README.
 
 ## 1. Topología LAN (sin Internet en operación)
 
@@ -17,7 +17,7 @@ Router LAN dedicado (sin internet en operación)
 
 - La primera instalación de paquetes necesita Internet. La operación diaria no.
 - El servidor usa el puerto de `PORT` o `3000` por defecto. En desarrollo busca el siguiente libre hasta +20; en producción embebida (Electron) el puerto es **estricto**: si está ocupado falla con error claro en lugar de derivar a otro puerto (F2-14).
-- Cada estación abre `http://IP_DEL_SERVIDOR:3000` (nunca `localhost`).
+- Cada estación abre `http://IP_DEL_SERVIDOR:3000` (nunca `localhost`) o `https://IP_DEL_SERVIDOR:3443` si HTTPS local está activo (`settings.https.enabled=true`).
 - Autorizar el puerto en el firewall **solo para la red privada**.
 - Reservar la IP del servidor por DHCP (`RN-CFG-05`).
 - UPS obligatorio para laptop + router + switch.
@@ -32,6 +32,19 @@ Router LAN dedicado (sin internet en operación)
 - Comandos: `pnpm desktop:dev`, `pnpm desktop:check`, `pnpm desktop:pack:win` (instalador NSIS en `release/`), `pnpm desktop:package:dir`.
 - El instalador debe probarse en una computadora Windows limpia y con una segunda estación LAN antes de distribuirlo.
 - `app.requestSingleInstanceLock()`: una segunda instancia de Electron sale de inmediato; la primera enfoca la ventana existente (`second-instance`).
+- Endurecimiento F3-07 (`desktop/main.cjs`, `desktop/hardening.cjs`, `desktop/preload.cjs`):
+  - `BrowserWindow` con `sandbox:true`, `contextIsolation:true`, `nodeIntegration:false`, `webSecurity:true`, sin `webviewTag` y sin contenido mixto. El preload solo expone `window.uastasiDesktop.getInfo()` vía `contextBridge`; no expone `ipcRenderer` crudo.
+  - `setWindowOpenHandler` permite solo URLs internas (`http(s)://localhost`, `127.0.0.1` o `::1`) y deniega con log cualquier `window.open` externo. `will-navigate` y `will-redirect` bloquean destinos externos; `will-attach-webview` se rechaza. Se deniegan permisos de sesión por default.
+  - IPC `uastasi:desktop-info` valida `event.senderFrame.url`: exige URL interna y del mismo origen que el servidor local; un remitente inválido se rechaza y registra.
+  - CSP servida por Express en todas las respuestas: `script-src 'self'` y sin `'unsafe-eval'` en producción; `style-src 'self' 'unsafe-inline'` para React/Tailwind. Cabeceras `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`.
+  - Fuses de empaquetado (`package.json` → `build.electronFuses`): `runAsNode=false`, `enableNodeOptionsEnvironmentVariable=false`, `enableNodeCliInspectArguments=false`, `enableCookieEncryption=true`, `grantFileProtocolExtraPrivileges=false`.
+  - El servidor embebido corre en un `utilityProcess` hijo (`desktop/server-process.cjs`); el watchdog (`desktop/watchdog.cjs`) lo reinicia si muere por crash/SIGKILL y muestra error fatal tras 3 reinicios consecutivos sin estabilidad. Autostart de Windows se conserva en el menú.
+- HTTPS local opcional (F3-07, `server/_core/httpsLocal.ts`):
+  - `settings.https.enabled` inicia `false`; `settings.https.port` inicia `3443`. Al activarlo, el servidor Express escucha por TLS en ese puerto.
+  - El certificado autofirmado se genera sin dependencias externas (`node:crypto`) con SAN `localhost`, `127.0.0.1`, `::1` y las IPv4 LAN detectadas; se guarda en `certs/local-https.crt`, `certs/local-https.key` (modo 0600) y `local-https.json` junto a la base. Se regenera si cambian las SAN.
+  - Si el certificado no se puede generar o el puerto HTTPS está ocupado, el arranque no se bloquea: registra un warning `[HTTPS]` y cae a HTTP en el puerto `PORT` (default 3000).
+  - Electron acepta el error de certificado solo si la URL es localhost/127.0.0.1; un navegador en estación debe aceptar la excepción o instalar el certificado local en su almacén de confianza.
+  - **Riesgos:** es un certificado autofirmado, no emitido por una CA pública; la primera visita muestra advertencia y alguien con acceso al archivo de llave podría suplantar el servidor local. No reemplaza VPN ni autenticación de red; el PIN/token y los permisos del servidor siguen siendo obligatorios. HTTP sigue siendo el default en LAN y HTTPS es opcional para redes donde se quiera cifrar el transporte.
 - El PIN de activación inicial se genera con `crypto.randomInt(0, 10000)` y se rellena a 4 dígitos con `padStart(4, "0")`.
 - Auth tRPC: el actor se resuelve en el servidor desde `Authorization: Bearer <token>` contra `LocalPosStore.getEmployeeFromToken`; los headers `x-actor-*` / `x-pos-actor` se ignoran. Token ausente/inválido → `UNAUTHORIZED`; sin permiso → `FORBIDDEN`.
 - Auth Socket.io (F2-15): el handshake exige token de sesión (`auth.token` o `Authorization: Bearer`) validado con `LocalPosStore.getEmployeeFromToken`; sin token o con token inválido se rechaza la conexión (`AUTH_FAILED`) y se audita en `audit_log` (`permission_denied`). Cada evento valida el rol mínimo de `docs/reglas.md` §7 y audita denegados.
@@ -43,8 +56,8 @@ Router LAN dedicado (sin internet en operación)
 
 **Aceptación F2 (F2-11) — comprobaciones manuales PENDIENTES (no verificar en UI real en esta sesión)**
 
-- **P-02/P-03 reinicio real del servidor en mitad de turno — PENDIENTE verificación en Windows/navegador.** La prueba automática `server/modules/acceptance-f2.test.ts` (P-02) reabre el mismo archivo SQLite y confirma que la sesión de `acceso` (`sessions`), el turno abierto, la comanda y el job de impresión sobreviven. En el servidor compuesto, `authHttp`/`socketServer`/`LocalPosStore` aún resuelven identidad contra un mapa en memoria (F3-01): reinicia de verdad el servidor con un navegador en sesión y verifica si pide PIN al reconectar. Documentar el resultado cuando F3-01 conecte la tabla `sessions` a la raíz.
-- **P-05 corte de energía real — PENDIENTE verificación en Windows.** La prueba automática copia en caliente `.db` + `-wal`/`-shm`, comprueba `journal_mode=wal`, `synchronous=2` y `PRAGMA integrity_check=ok` al reabrir. Falta un corte real de energía durante escritura sobre el equipo piloto (cubierto por F3-07).
+- **P-02/P-03 reinicio real del servidor en mitad de turno — verificación automática F3-07 verde; PENDIENTE prueba en Windows/navegador.** `server/db/recovery.test.ts` (P-03) inicia el servidor real, lo mata con `SIGKILL`, lo reinicia sobre la misma base y comprueba `PRAGMA integrity_check=ok`, sesión persistida reanudable, turno abierto, comanda y job de impresión. Falta repetirlo con el instalador Windows y una estación conectada.
+- **P-05 corte de energía real — verificación automática F3-07 verde; PENDIENTE corte real en Windows.** `server/db/recovery.test.ts` (P-05) mata con `SIGKILL` un proceso escritor con transacción abierta en WAL + `synchronous=FULL`; al reabrir comprueba integridad y que lo no confirmado no queda. Falta un corte real de energía sobre el equipo piloto con UPS/switch (ver checklist F3-07 abajo).
 - **P-12/P-21/P-22/P-24 en navegador — PENDIENTE verificación manual.** El flujo de mesa, cobro mixto, corte, cambio de IVA, receta combinada y bloqueo de mesa ocupada está cubierto por pruebas de módulo; falta repetirlo desde la UI en el piloto Windows conforme al checklist F2-09 anterior.
 
 **Evidencia automática F2-11 (18 dic 2026):** `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` 11/11 verdes (1.74 s); `pnpm check` verde; `pnpm test` 45 archivos / 438 pruebas verdes (28.22 s); `pnpm build` verde. Detalle en `docs/estado-actual-codigo.md` §6 y §9. Estas pruebas no sustituyen la verificación en Windows/navegador real.
@@ -69,10 +82,20 @@ Usa el instalador Windows y datos de prueba. Registra la versión de Windows y e
 
 1. Inicia sesión desde otra estación LAN. Recarga la página y comprueba que no solicita el PIN mientras el token sea válido.
 2. Interrumpe la red de esa estación sin detener el servidor. Restablece la red y comprueba que la vista recupera el estado sin pedir PIN ni duplicar comandas.
-3. Reinicia el servidor de prueba. Las sesiones actuales viven en memoria, por lo que el token anterior deja de ser válido. Comprueba que aparece la pantalla de PIN sin un bucle de reconexión.
+3. Reinicia el servidor de prueba. Desde F3-01 las sesiones persisten en SQLite: dentro del idle del rol el token anterior sigue válido y la estación recupera su vista sin pedir PIN; pasada la ventana de inactividad, pide PIN sin bucle de reconexión.
 4. Inicia sesión de nuevo y luego cierra sesión. Comprueba que el socket se desconecta y no vuelve a conectarse hasta el siguiente inicio de sesión.
 
 **Evidencia automática:** `pnpm desktop:check` pasó en Linux el 18 dic 2026. La comprobación previa del selector de puerto en Linux confirmó que el modo estricto devuelve un error. `server/pos/socketServer.test.ts` comprueba la reconexión a nivel de transporte. Estas pruebas no sustituyen el escritorio ni el navegador reales.
+
+**Checklist manual F3-07 (Electron endurecido, watchdog, HTTPS local y energía) — PENDIENTE verificación en Windows**
+
+La evidencia automática en Linux headless está en `server/desktopHardening.test.ts` (7 pruebas), `server/_core/securityHeaders.test.ts` (3), `server/_core/httpsLocal.test.ts` (6) y `server/db/recovery.test.ts` (3: P-03, P-05, P-09). No sustituye el escritorio Windows real.
+
+1. **Electron endurecido:** instala el build con `pnpm desktop:pack:win` en una máquina limpia. Abre el POS y confirma que la ventana carga sin errores de CSP en consola. Desde una prueba controlada intenta `window.open("https://example.com")` y navegación a dominio externo: deben quedar bloqueados y aparecer en log `[Electron] window.open denegado` / `navegación bloqueada`. Ejecuta `await window.uastasiDesktop.getInfo()` en DevTools: debe responder `{version, platform}` con preload sandbox operativo. Verifica que `ipcRenderer` no es accesible desde la página.
+2. **Watchdog:** con el POS en operación, identifica el proceso hijo `Uastasi POS Server` (Administrador de tareas) y termínalo. La ventana debe recuperar el servicio tras el reinicio automático del hijo sin perder sesión; repite 3 fallos inmediatos y confirma el diálogo «Servidor local detenido» y la salida de la app. Comprueba que el lanzamiento automático al encender Windows sigue activo en el menú.
+3. **HTTPS local opcional:** en datos de prueba activa `settings.https.enabled=true` y `settings.https.port=3443` (por tRPC de Configuración o `settings.set`), reinicia. Verifica `certs/local-https.crt` junto a la base y que `openssl x509 -in local-https.crt -noout -text` muestra SAN `DNS:localhost`, `IP Address:127.0.0.1`, `IP Address:::1` y la IPv4 LAN. Abre `https://IP_LAN:3443` en un navegador de estación: debe avisar del certificado autofirmado; acepta la excepción solo para esa IP y confirma carga. En Electron confirma que abre `https://127.0.0.1:3443` sin pedir confirmación manual. Prueba fallback: ocupa el puerto 3443 o impide crear `certs/` y reinicia; debe quedar un warning `[HTTPS]` y el POS debe seguir operativo en HTTP.
+4. **Corte de energía real (P-03/P-05/P-09):** con el UPS/equipo piloto, abre turno, crea una comanda, encola un ticket y corta la alimentación durante escritura o mata el proceso con `taskkill /F`. Reabre: la base debe abrir sin error, la sesión debe estar vigente dentro del idle, el turno/comanda/cola deben conservarse y no deben aparecer filas a medias. Restaura un respaldo desde Configuración: todas las estaciones deben pedir PIN de nuevo (`backup_restore`).
+5. **Fuses de empaquetado:** en el ejecutable empaquetado confirma que `ELECTRON_RUN_AS_NODE=1` no ejecuta Node y que `--inspect` no abre el inspector (`runAsNode`/`nodeCliInspect` off). Documenta el resultado en este checklist.
 
 **Vistas por dominio F2-09 — PENDIENTE verificación manual en navegador**
 

@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/esquema-v2.md` |
-| **Versión** | 1.7 — Aprobado para F2/F3 |
+| **Versión** | 1.8 — Aprobado para F2/F3 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.13 (§5, §8, §0.1) |
-| **Documentos relacionados** | `docs/modulo-configuracion.md` v1.8 · `docs/modulo-impresion.md` |
+| **Documento padre** | `docs/reglas.md` v1.14 (§5, §8, §0.1) |
+| **Documentos relacionados** | `docs/modulo-configuracion.md` v1.9 · `docs/modulo-impresion.md` |
 
 ---
 
@@ -47,7 +47,7 @@ CREATE UNIQUE INDEX uq_business_profile_active ON business_profile(active) WHERE
 CREATE TABLE settings (
   key          TEXT PRIMARY KEY,
   value        TEXT NOT NULL,          -- JSON serializado
-  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds')),
+  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds','https')),
   updated_by   TEXT NOT NULL,
   updated_at   TEXT NOT NULL
 );
@@ -698,4 +698,5 @@ SELECT status, COUNT(*) FROM print_jobs GROUP BY status;
 | 1.3 | 18 dic 2026 | F3-03: `settings.category` admite `kds` (umbral `kds.offline_threshold_seconds`, default 90 s); `kds_acks` documenta filas de heartbeat `kds:station:<station>`; contratos `kds:heartbeat` (cliente→server) y `kds:fallback_activated` (server→Caja/Admin) |
 | 1.5 | 18 dic 2026 | F3-05: contrato `onboarding:completed` (Admin) y `business.onboarding.status` con checklist de 7 ítems, `readOnly` y `noPrinterMode`; `business.onboarding.complete` añadido |
 | 1.6 | 18 dic 2026 | F3-06: contratos `audit.exportCsv`, `audit.fraudSignals`, filtros/paginación de `audit.list` y error `RETENTION_BELOW_MINIMUM`; sin cambios de DDL (audit_log append-only se conserva) |
+| 1.8 | 18 dic 2026 | F3-07: categoría `settings` `https` (`https.enabled` default `false`, `https.port` default `3443`); sin tablas ni columnas nuevas; migración aditiva del CHECK de `settings` para agregar `https` |
 | 1.7 | 18 dic 2026 | F3-08: payloads `featureFlags:updated` con `flags_diff`/`actor_id` y `profile:changed` con `from`/`to`/`actor_id`; contratos tRPC `business.profile.state/validate/configure`; sin cambios de DDL |

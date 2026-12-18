@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.8 — Aprobado |
+| **Versión** | 1.9 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
-| **Documento padre** | `docs/reglas.md` v1.13 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
+| **Documento padre** | `docs/reglas.md` v1.14 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
 | **Documentos relacionados** | `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
@@ -267,7 +267,7 @@ Configuración simple key-value tipada (propiedad de **Configuración**).
 CREATE TABLE settings (
   key          TEXT PRIMARY KEY,
   value        TEXT NOT NULL,          -- JSON serializado
-  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds')),
+  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds','https')),
   updated_by   TEXT NOT NULL,          -- employee id
   updated_at   TEXT NOT NULL           -- ISO-8601 UTC (RN-DAT-06)
 );
@@ -290,6 +290,7 @@ CREATE INDEX idx_settings_category ON settings(category);
 | `migration` | `migration.v2_completed_at` | `MigrationSettingsSchema` |
 | `print` | `print.expo_always`, `print.packing_notes`, `print.beep`, `print.cut_mode` | `PrintSettingsSchema` (se añade en F1, ver `docs/modulo-impresion.md` §8) |
 | `kds` | `kds.offline_threshold_seconds` (default 90 s; rango 0–3600, F3-03) | `KdsSettingsSchema` |
+| `https` | `https.enabled` (default `false`), `https.port` (default `3443`) — HTTPS local opcional F3-07 | `HttpsSettingsSchema` |
 
 **Reglas:**
 
@@ -1493,6 +1494,7 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 | 1.2 | 18 dic 2026 | Gabriele Grasso | Alineación con `docs/reglas.md` v1.4: idempotencia rechaza `commandId` reutilizado con payload distinto (`CONFLICT` + auditoría), cliente genera/preserva `commandId` desde el primer intento y en producción la identidad tRPC solo viene del Bearer token de sesión |
 | 1.6 | 18 dic 2026 | Buffy | F3-05: checklist de onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" con motivo y auditoría `onboarding_bypass`, purga del PIN inicial al completar o cambiar PIN, modo consulta tras completar, evento `onboarding:completed`, y reglas P-23/P-29 en perfil/estaciones |
 | 1.7 | 18 dic 2026 | Buffy | F3-06: retención ≥365 con `RETENTION_BELOW_MINIMUM`, exportación CSV sin secretos (`audit.exportCsv`), visor paginado con filtros, señales de fraude (`audit.fraudSignals`: cancelación sospechosa/frecuente, diferencia de caja, ajuste negativo de inventario, descuento anómalo) y estructura de archivo `archive/audit-YYYYMM.jsonl` (job post-piloto F3-06b) |
+| 1.9 | 18 dic 2026 | Buffy | F3-07: categoría `https` (`https.enabled=false`, `https.port=3443`), certificado autofirmado local con SAN y fallback HTTP con warning; documentación de riesgos en `docs/architecture-local.md` |
 | 1.8 | 18 dic 2026 | Buffy | F3-08: sección 2 conectada a `business.profile.state/validate/configure`, UI con selector de perfil, toggles heredado/override, coherencia visual y bloqueo por comandas; override La Recaída `bar` (`kitchen.enabled=true`, `bar.enabled=true`), runtime de flags en Comandas/Impresión (`expo_ticket`), payloads `profile:changed { from, to, actor_id }` y `featureFlags:updated { flags_diff, actor_id }` por Socket.io |
 
 **Instrucciones de versionado:**
@@ -1502,4 +1504,4 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 
 ---
 
-*Fin del documento v1.8. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.9. Toda modificación se versiona aquí antes de tocarse el código.*
