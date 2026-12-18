@@ -51,3 +51,30 @@ export type ConfiguracionEvent =
       type: typeof ConfiguracionEvents.OnboardingStatusChanged;
       payload: OnboardingStatusChangedPayload;
     };
+
+export type ConfiguracionEventListener = (event: ConfiguracionEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class ConfiguracionEventEmitter {
+  constructor(private readonly listener?: ConfiguracionEventListener) {}
+
+  settingUpdated(payload: SettingUpdatedPayload): void {
+    this.listener?.({ type: ConfiguracionEvents.SettingUpdated, payload });
+  }
+
+  featureFlagsUpdated(payload: FeatureFlagsUpdatedPayload): void {
+    this.listener?.({ type: ConfiguracionEvents.FeatureFlagsUpdated, payload });
+  }
+
+  profileChanged(payload: ProfileChangedPayload): void {
+    this.listener?.({ type: ConfiguracionEvents.ProfileChanged, payload });
+  }
+
+  printersUpdated(payload: PrintersUpdatedPayload): void {
+    this.listener?.({ type: ConfiguracionEvents.PrintersUpdated, payload });
+  }
+
+  onboardingStatusChanged(payload: OnboardingStatusChangedPayload): void {
+    this.listener?.({ type: ConfiguracionEvents.OnboardingStatusChanged, payload });
+  }
+}

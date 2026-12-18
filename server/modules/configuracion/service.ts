@@ -32,6 +32,7 @@ import {
   type SettingsCategory,
 } from "../../../shared/settings";
 import { createAuditService } from "../auditoria/service";
+import { ConfiguracionEventEmitter } from "./events";
 import { ConfiguracionRepo } from "./repo";
 import type { BusinessProfileRow, PrinterRouteRow, PrinterRow } from "./schema";
 
@@ -119,6 +120,21 @@ function auditFor(tx: PosTransaction, context: MutationContext) {
     deviceId: context.deviceId,
     ip: context.ip,
   });
+}
+
+export type ConfiguracionServiceOptions = {
+  events?: ConfiguracionEventEmitter;
+};
+
+function eventEnvelope(input: MutationContext, repo: ConfiguracionRepo) {
+  return {
+    eventId: randomUUID(),
+    commandId: input.commandId ?? null,
+    deviceId: input.deviceId ?? "server",
+    actor: input.actorId,
+    timestamp: updatedAtOf(input),
+    seq: repo.nextEventSeq(),
+  };
 }
 
 /** Crea el esquema del módulo (usado por el runner de migraciones). */
@@ -262,6 +278,7 @@ export type SetSettingInput = MutationContext & {
 export function setSetting(
   tx: PosTransaction,
   input: SetSettingInput,
+  options: ConfiguracionServiceOptions = {},
 ): { key: string; category: SettingsCategory; value: unknown } {
   const category = SettingsCategorySchema.safeParse(input.category);
   if (!category.success) {
@@ -319,6 +336,11 @@ export function setSetting(
     newValue: { value: nextValue },
     commandId: input.commandId,
   });
+  (options.events ?? new ConfiguracionEventEmitter()).settingUpdated({
+    ...eventEnvelope(input, repo),
+    key: input.key,
+    category: category.data,
+  });
 
   return { key: input.key, category: category.data, value: nextValue };
 }
@@ -351,6 +373,7 @@ export type SetActiveProfileInput = MutationContext & { profileId: BusinessProfi
 export function setActiveProfile(
   tx: PosTransaction,
   input: SetActiveProfileInput,
+  options: ConfiguracionServiceOptions = {},
 ): { profileId: BusinessProfile; previousProfileId: BusinessProfile | null; changed: boolean } {
   const profileId = BusinessProfileSchema.safeParse(input.profileId);
   if (!profileId.success) {
@@ -378,6 +401,10 @@ export function setActiveProfile(
     previousValue: { active_profile: previous ?? null },
     newValue: { active_profile: profileId.data },
     commandId: input.commandId,
+  });
+  (options.events ?? new ConfiguracionEventEmitter()).profileChanged({
+    ...eventEnvelope(input, repo),
+    newProfileId: profileId.data,
   });
 
   return {
@@ -448,6 +475,7 @@ export type SetFeatureFlagInput = MutationContext & {
 export function setFeatureFlag(
   tx: PosTransaction,
   input: SetFeatureFlagInput,
+  options: ConfiguracionServiceOptions = {},
 ): { key: FeatureFlagKey; profileId: BusinessProfile; enabled: boolean; isOverride: boolean } {
   const validation = validateFeatureFlag(input);
   if (!validation.valid) {
@@ -485,6 +513,11 @@ export function setFeatureFlag(
     },
     newValue: { enabled: input.enabled, is_override: isOverride },
     commandId: input.commandId,
+  });
+  (options.events ?? new ConfiguracionEventEmitter()).featureFlagsUpdated({
+    ...eventEnvelope(input, repo),
+    profileId,
+    flags: resolveProfileFeatureFlags(tx.connection, profileId),
   });
 
   return { key, profileId, enabled: input.enabled, isOverride };
@@ -633,7 +666,11 @@ export type CreatePrinterInput = MutationContext & {
 };
 
 /** Crea una impresora; si se marca como fallback global desmarca la anterior (`uq_printers_default_fallback`). */
-export function createPrinter(tx: PosTransaction, input: CreatePrinterInput): PrinterEntry {
+export function createPrinter(
+  tx: PosTransaction,
+  input: CreatePrinterInput,
+  options: ConfiguracionServiceOptions = {},
+): PrinterEntry {
   const repo = new ConfiguracionRepo(tx.connection);
   const id = input.id?.trim() || randomUUID();
   if (repo.getPrinter(id)) {
@@ -670,6 +707,11 @@ export function createPrinter(tx: PosTransaction, input: CreatePrinterInput): Pr
     newValue: created,
     commandId: input.commandId,
   });
+  (options.events ?? new ConfiguracionEventEmitter()).printersUpdated({
+    ...eventEnvelope(input, repo),
+    printerId: id,
+    action: "create",
+  });
   return created;
 }
 
@@ -691,7 +733,11 @@ export type UpdatePrinterInput = MutationContext & {
  * `PRINTER_IN_USE` (`ESP-CFG-65`); marcar `is_default_fallback` desmarca la
  * anterior en la misma transacción.
  */
-export function updatePrinter(tx: PosTransaction, input: UpdatePrinterInput): PrinterEntry {
+export function updatePrinter(
+  tx: PosTransaction,
+  input: UpdatePrinterInput,
+  options: ConfiguracionServiceOptions = {},
+): PrinterEntry {
   const repo = new ConfiguracionRepo(tx.connection);
   const previous = repo.getPrinter(input.printerId);
   if (!previous) {
@@ -751,6 +797,11 @@ export function updatePrinter(tx: PosTransaction, input: UpdatePrinterInput): Pr
     newValue: updated,
     commandId: input.commandId,
   });
+  (options.events ?? new ConfiguracionEventEmitter()).printersUpdated({
+    ...eventEnvelope(input, repo),
+    printerId: input.printerId,
+    action: active ? "update" : "deactivate",
+  });
   return updated;
 }
 
@@ -758,8 +809,9 @@ export function updatePrinter(tx: PosTransaction, input: UpdatePrinterInput): Pr
 export function deactivatePrinter(
   tx: PosTransaction,
   input: MutationContext & { printerId: string },
+  options: ConfiguracionServiceOptions = {},
 ): PrinterEntry {
-  return updatePrinter(tx, { ...input, active: false });
+  return updatePrinter(tx, { ...input, active: false }, options);
 }
 
 /** Actualiza `last_seen_at` tras un envío TCP exitoso (operativo, sin auditoría). */

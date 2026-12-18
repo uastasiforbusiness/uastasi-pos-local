@@ -240,6 +240,18 @@ export class ConfiguracionRepo {
     return row.count;
   }
 
+  /** Incrementa y devuelve la secuencia global de eventos (`sequences.name='event'`). */
+  nextEventSeq(): number {
+    this.db
+      .prepare("INSERT INTO sequences (name, value) VALUES ('event', 0) ON CONFLICT(name) DO NOTHING")
+      .run();
+    this.db.prepare("UPDATE sequences SET value = value + 1 WHERE name = 'event'").run();
+    const row = this.db.prepare("SELECT value FROM sequences WHERE name = 'event'").get() as {
+      value: number;
+    };
+    return row.value;
+  }
+
   upsertFeatureFlag(row: FeatureFlagDbRow): void {
     this.db
       .prepare(
