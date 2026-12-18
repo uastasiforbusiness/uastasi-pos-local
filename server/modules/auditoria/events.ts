@@ -36,3 +36,18 @@ export type AuditFraudAlertPayload = EventEnvelope & {
 export type AuditEvent =
   | { type: typeof AuditEvents.EntryRecorded; payload: AuditEntryRecordedPayload }
   | { type: typeof AuditEvents.FraudAlert; payload: AuditFraudAlertPayload };
+
+export type AuditEventListener = (event: AuditEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class AuditEventEmitter {
+  constructor(private readonly listener?: AuditEventListener) {}
+
+  entryRecorded(payload: AuditEntryRecordedPayload): void {
+    this.listener?.({ type: AuditEvents.EntryRecorded, payload });
+  }
+
+  fraudAlert(payload: AuditFraudAlertPayload): void {
+    this.listener?.({ type: AuditEvents.FraudAlert, payload });
+  }
+}

@@ -8,6 +8,7 @@
 
 import { randomUUID } from "node:crypto";
 import type { SqliteDb } from "../../db/sqlite";
+import { AuditEventEmitter } from "./events";
 import { AuditRepo, type Clock } from "./repo";
 import type { AuditLogRow } from "./schema";
 
@@ -97,10 +98,11 @@ export class AuditService {
   constructor(
     private readonly repo: AuditRepo,
     private readonly context: AuditContext,
+    private readonly emitter?: AuditEventEmitter,
   ) {}
 
   record(input: AuditEntryInput): AuditLogRow {
-    return this.repo.insert({
+    const row = this.repo.insert({
       id: randomUUID(),
       created_at: input.createdAt,
       actor_id: this.context.actorId,
@@ -117,6 +119,21 @@ export class AuditService {
       device_id: this.context.deviceId ?? null,
       ip: this.context.ip ?? null,
     });
+    try {
+      this.emitter?.entryRecorded({
+        id: row.id,
+        module: row.module,
+        entity: row.entity,
+        entityId: row.entity_id,
+        action: row.action,
+        actorId: row.actor_id,
+        commandId: row.command_id,
+        createdAt: row.created_at,
+      });
+    } catch {
+      // Un listener de eventos no debe enmascarar la entrada ya persistida.
+    }
+    return row;
   }
 
   /** Intento rechazado (permiso, validación): queda con `action='denied'`. */
@@ -134,10 +151,11 @@ export function createAuditService(
   db: SqliteDb,
   context: AuditContext,
   clock?: Clock,
+  emitter?: AuditEventEmitter,
 ): AuditService {
   const repo = new AuditRepo(db, clock);
   repo.ensureSchema();
-  return new AuditService(repo, context);
+  return new AuditService(repo, context, emitter);
 }
 
 /** Crea el esquema de `audit_log` (usado por el runner de migraciones). */
