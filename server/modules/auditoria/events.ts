@@ -1,14 +1,19 @@
 /**
  * Contratos de eventos del módulo Auditoría (API pública, RT-12).
  *
- * No conoce Socket.io: el gateway de Tiempo Real conecta los listeners.
+ * Nombres y payloads canónicos: docs/reglas.md §8, docs/esquema-v2.md §4.3 y
+ * docs/eventos.md. No conoce Socket.io: el gateway de Tiempo Real conecta los
+ * listeners.
  */
 
+import type { EventEnvelope } from "../../../shared/types";
+
 export const AuditEvents = {
-  /** Se emite después de confirmar una entrada nueva de auditoría. */
   EntryRecorded: "audit:entry-recorded",
+  FraudAlert: "audit:fraudAlert",
 } as const;
 
+/** Evento interno: la entrada ya se persistió en `audit_log`. */
 export type AuditEntryRecordedPayload = {
   id: string;
   module: string;
@@ -19,3 +24,15 @@ export type AuditEntryRecordedPayload = {
   commandId: string | null;
   createdAt: string;
 };
+
+export type FraudAlertSeverity = "low" | "medium" | "high" | "critical";
+
+export type AuditFraudAlertPayload = EventEnvelope & {
+  alertId: string;
+  type: string;
+  severity: FraudAlertSeverity;
+};
+
+export type AuditEvent =
+  | { type: typeof AuditEvents.EntryRecorded; payload: AuditEntryRecordedPayload }
+  | { type: typeof AuditEvents.FraudAlert; payload: AuditFraudAlertPayload };
