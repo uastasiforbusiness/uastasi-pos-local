@@ -329,3 +329,15 @@ uastasi-pos-local/
 - `docs/` contenía 6 archivos de exportación de chat con escapes rotos (`\#`, `\*\*`): `DOC1.md`, `DOC2.md` (partes de `reglas.md` v1.2) y `1 de 4 de ...` a `4 de 4 de ...` (partes de `modulo-configuracion.md` v1.1).
 - `README.md` enlazaba a `docs/architecture-local.md`, que **no existía**.
 - En esta sesión esos 6 archivos se reemplazaron por los documentos limpios y canónicos listados en `README.md` §Documentación.
+
+---
+
+## 13. Actualización de endurecimiento (18 dic 2026)
+
+Esta sección prevalece sobre los apartados anteriores donde exista contradicción y resume el estado real tras las correcciones de integridad de datos:
+
+- **Dinero (F2-03 parcial, abierto):** los cálculos de ventas, caja, tickets y reportes de `server/pos/store.ts` operan en centavos enteros con `shared/money.ts` (`roundHalfUp`, `taxCents`, `sumCents`, `toCents`/`fromCents`). El blob v1 y la UI aún usan pesos decimales como contrato legado: la frontera `asLegacyPesos` serializa `fromCents(toCents(...))` y la migración v1→v2 convierte a `*_cents`. Los campos monetarios decimales restantes del blob y de `Home.tsx` se eliminan en el ticket explícito **F2-16**; hasta entonces F2-03 no se cierra.
+- **Migración/re-migración v1→v2 (F2-12):** `migrateV1ToV2` sigue siendo automático e idempotente; `scripts/remigrate-v2.mjs` hace precheck de solo lectura (no-op si el hash ya migrado coincide), exige `--force` en `diverged` o `not_ready`, crea/verifica `backups/remigrate-<timestamp>.bak` antes de limpiar y registra hash y filas por tabla. `insertStockReconciliationAdjustment` deduplica el ajuste aditivo por `(product_id, type='adjustment', reason)` con id determinista.
+- **Idempotencia (F2-07 parcial, abierto):** `server/middlewares/idempotency.ts` guarda en `processed_commands.result_json` un sobre `__uastasiIdempotency` con el hash SHA-256 canónico del payload y el resultado; replay con mismo payload no re-ejecuta, payload distinto lanza `IdempotencyConflictError` (`CONFLICT`) y persiste auditoría `idempotency_conflict`. El router `printers` ya lo aplica; `client/src/lib/posSocket.ts` agrega/preserva `commandId` antes del primer envío. Falta cubrir todos los servicios/comandos críticos.
+- **Identidad tRPC:** `server/trpc/trpc.ts` ignora `ctx.actor` inyectado cuando `NODE_ENV=production`; la identidad solo puede venir del Bearer token de sesión resuelto contra el store (`AUTH_FAILED`/`UNAUTHORIZED` si falta o es inválido). Headers forjados siguen ignorados.
+- **Verificación 18 dic 2026:** `./node_modules/.bin/tsc --noEmit` verde; `./node_modules/.bin/vitest run` 27 archivos / 285 pruebas verdes (incluye tests nuevos de idempotencia con payload, `commandId` de cliente, `remigrate --force`/`.bak`/dedupe, gates de actor en producción y cálculos de dinero en centavos).

@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/esquema-v2.md` |
-| **Versión** | 1.0 — Aprobado para F2 |
+| **Versión** | 1.1 — Aprobado para F2 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.2 (§5, §8, §0.1) |
-| **Documentos relacionados** | `docs/modulo-configuracion.md` v1.1 · `docs/modulo-impresion.md` |
+| **Documento padre** | `docs/reglas.md` v1.4 (§5, §8, §0.1) |
+| **Documentos relacionados** | `docs/modulo-configuracion.md` v1.2 · `docs/modulo-impresion.md` |
 
 ---
 
@@ -510,7 +510,7 @@ Protocolo obligatorio (F2, `RN-BAK-04`, `ESP-CFG-24`):
    - `deliveries` desde `deliveries[]` (fee×100→fee_cents; `zone_id='dz-general'` porque v1 no guarda zonas).
    - `sales`/`sale_payments` desde `sales[]` (payments→sale_payments; `shift_id` se resuelve por ventana de turno si existe; `service_fee_cents=0` porque v1 incluye el fee dentro del subtotal).
    - `shifts`/`cash_movements` (amounts×100).
-   - `inventory_movements` desde `inventoryMovements[]` (qty, resultingStock, reason, createdAt). Reconciliación aditiva: si para un producto con movimientos `|Σ qty − blob.stock| > 1e-6`, se inserta un movimiento `type='adjustment'`, `qty = stock − Σ qty`, `reason='Conciliación de migración v1→v2'`, `employee_id='system'`, `resulting_stock = stock − Σ qty` y `created_at` = 1 ms antes del movimiento más antiguo (ordena antes de todo el histórico). Sin movimientos y `stock > 0` → movimiento inicial `in` con `reason='Stock inicial'`.
+   - `inventory_movements` desde `inventoryMovements[]` (qty, resultingStock, reason, createdAt). Reconciliación aditiva: si para un producto con movimientos `|Σ qty − blob.stock| > 1e-6`, se inserta un movimiento `type='adjustment'`, `qty = stock − Σ qty`, `reason='Conciliación de migración v1→v2'`, `employee_id='system'`, `resulting_stock = stock − Σ qty` y `created_at` = 1 ms antes del movimiento más antiguo (ordena antes de todo el histórico). La inserción es idempotente/deduplicada por producto usando la llave `(product_id, type='adjustment', reason='Conciliación de migración v1→v2')` y el id determinista `migration-adjustment-<productId>`; reintentar o re-migrar no duplica el ajuste. Sin movimientos y `stock > 0` → movimiento inicial `in` con `reason='Stock inicial'`.
    - `attendance` desde `attendance[]`.
    - `audit_log` desde `audit[]` (event→action, detail→detail, actor→actor_name; `actor_id='legacy'`).
    - `sequences` desde `counters` (`order`, `delivery`, `sale`, `shift`).
@@ -531,11 +531,14 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 
 1. Al arrancar, `migrateV1ToV2` detecta la divergencia por SHA-256 → `status='diverged'`, `console.warn`, auditoría `migration_diverged` y `system.health.migration.diverged=true`.
 2. **Detener el servidor** (nada debe escribir `pos_state` durante el cutover).
-3. Ejecutar `node scripts/remigrate-v2.mjs [ruta-a-la-base.db]`. El script verifica que exista el blob, limpia las tablas de dominio v2 en orden seguro por FKs, borra `migration.v2_completed_at` y `migration.v2_payload_sha256`, y re-ejecuta `migrateV1ToV2` con respaldo previo verificado (`backups/pre-migration-*.db`).
+3. Ejecutar `node scripts/remigrate-v2.mjs [--force] [ruta-a-la-base.db]` con el servidor detenido:
+   - **Precheck de solo lectura:** si la base ya está completada con el mismo hash del blob → no-op (`status='noop'`), no toca tablas ni crea respaldo. Si el estado es `diverged` o `not_ready` y no se pasó `--force`, el script sale con código distinto de cero, mensaje claro y sin modificar nada.
+   - **Respaldo previo:** cuando corresponde migrar (base `ready`, o `diverged`/`not_ready` con `--force`), crea y verifica `backups/remigrate-<timestamp>.bak` junto a la base (contiene el `pos_state(id=1)` original), registra el hash antes y después.
+   - **Limpieza y re-ejecución:** limpia las tablas de dominio v2 en orden seguro por FKs, borra marcadores de migración y registra filas afectadas por tabla; vuelve a ejecutar `migrateV1ToV2` (con `forceNotReady=true` solo para `not_ready --force`) y su propio respaldo `backups/pre-migration-*.db` verificado. El arranque automático sigue sin migrar `not_ready`.
 4. Arrancar el servidor y confirmar `system.health.migration.status` distinto de `diverged` y `v2_completed_at`/`v2_payload_sha256` actualizados.
-5. Si la re-migración falla, restaurar el respaldo previo o el `pre-migration-*.db` y reportar `MIGRATION_FAILED`.
+5. Si la re-migración falla, restaurar el respaldo `.bak`/`pre-migration-*.db` y reportar `MIGRATION_FAILED`.
 
-**Nota de moneda:** el blob v1 guarda precios como números decimales sin moneda. Para el piloto se interpretan como MXN y se multiplican por 100 con redondeo `half-up` (`shared/money.ts`). Documentar esta decisión en el acta de migración.
+**Nota de moneda / frontera legado:** el blob v1 guarda precios como números decimales sin moneda. Para el piloto se interpretan como MXN y se convierten a centavos con redondeo `half-up` (`shared/money.ts`). Mientras el store legado siga escribiendo el blob, sus cálculos de ventas, caja y reportes se hacen en centavos enteros y solo se serializan a pesos decimales en la frontera del blob/UI; los campos monetarios decimales restantes del blob y de la UI se eliminarán en el ticket explícito **F2-16** (F2-03 no se cierra hasta entonces). Documentar esta decisión en el acta de migración.
 
 ---
 
@@ -544,7 +547,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 ### 4.1 Reglas generales
 
 - Transporte: Socket.io 4.8; ack `{ ok: true, data }` o `{ ok: false, error: { code, message, field? } }`.
-- Toda acción de mutación incluye `commandId` (UUID) en el payload; el server aplica idempotencia (`processed_commands`) y devuelve el resultado previo en replays (`RT-05`).
+- Toda acción de mutación incluye `commandId` (UUID) en el payload; el server aplica idempotencia (`processed_commands`) y devuelve el resultado previo en replays (`RT-05`). El cliente genera el `commandId` antes del primer intento y lo preserva en reintentos. Un `commandId` reutilizado con payload equivalente (mismo hash canónico) devuelve el resultado previo; con payload distinto se rechaza con `CONFLICT`, se audita `idempotency_conflict` y no se re-ejecuta el handler (el hash se guarda en el sobre de `processed_commands.result_json`, sin cambiar el esquema).
 - El server valida sesión y rol con el guard de Acceso (`RT-18`); nunca confía en el rol del cliente.
 - Los eventos server→client llevan `eventId`, `commandId`, `deviceId`, `actor`, `timestamp`, `seq`.
 - Estaciones no autenticadas no reciben eventos operativos ni `state:snapshot` (`RN-RT-05`).
@@ -607,7 +610,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 
 ## 5. Contratos tRPC
 
-Todos los procedimientos son adaptadores delgados: validan Zod, aplican el guard de Acceso (`middlewares/permissions.ts`), registran contexto de auditoría (`middlewares/audit.ts`) y delegan en el `service.ts` dueño. Las mutaciones reciben `commandId` y usan `processed_commands`. La lista completa de procedimientos está en `docs/modulo-configuracion.md` §9; se replica aquí como contrato de implementación:
+Todos los procedimientos son adaptadores delgados: validan Zod, aplican el guard de Acceso (`middlewares/permissions.ts`), registran contexto de auditoría (`middlewares/audit.ts`) y delegan en el `service.ts` dueño. Las mutaciones reciben `commandId` y usan `processed_commands`; un replay con el mismo payload devuelve el resultado previo y reutilizar el `commandId` con payload distinto responde `CONFLICT` y audita el intento. La lista completa de procedimientos está en `docs/modulo-configuracion.md` §9; se replica aquí como contrato de implementación:
 
 | Router | Procedimientos |
 |---|---|
@@ -672,3 +675,12 @@ SELECT status, COUNT(*) FROM print_jobs GROUP BY status;
 - `P-22`: producto `sellable+ingredient` aparece en POS y descuenta insumos.
 - `P-24`: baja de mesa con comandas abiertas → `TABLE_HAS_OPEN_ORDERS`.
 - `pnpm test` y `pnpm check` en verde.
+
+---
+
+## 8. Control de cambios
+
+| Versión | Fecha | Cambio |
+|---|---|---|
+| 1.0 | 18 dic 2026 | DDL v2 inicial, contratos Socket.io/tRPC, protocolo de migración y sincronización de stock (`docs/reglas.md` v1.3) |
+| 1.1 | 18 dic 2026 | Protocolo de re-migración endurecido: no-op por hash, `--force` en `diverged`/`not_ready`, respaldo `.bak` verificado, logs de tablas/hash, dedupe del ajuste de stock; conflicto de `commandId` por payload y frontera de dinero legado (`F2-16`) documentados |

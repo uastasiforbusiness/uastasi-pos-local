@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.1 — Aprobado |
+| **Versión** | 1.2 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
-| **Documento padre** | `docs/reglas.md` v1.2 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
+| **Documento padre** | `docs/reglas.md` v1.4 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
 | **Documentos relacionados** | `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
@@ -128,7 +128,7 @@ El módulo hereda íntegramente los principios **RT-01..RT-20** del Documento Ma
 | RT-02 | Validación en server → transacción SQLite → auditoría → evento | Cada escritura de configuración sigue esta secuencia sin excepción |
 | RT-03 | Un módulo, una responsabilidad; esquemas compartidos en `shared/` | Los tipos y schemas Zod viven en `shared/settings.ts` y `shared/feature-flags.ts` |
 | RT-04 | El dinero se maneja en centavos enteros | Tarifas, fees de delivery, fondos de caja: todos en centavos |
-| RT-05 | Todo comando con efecto financiero, de stock o configuración crítica es idempotente | Las mutaciones llevan `commandId` persistido en `processed_commands` |
+| RT-05 | Todo comando con efecto financiero, de stock o configuración crítica es idempotente | Las mutaciones llevan `commandId` persistido en `processed_commands`; replay con payload distinto → `CONFLICT` auditado |
 | RT-06 | Nada se borra físicamente; baja lógica y append-only | Zonas, mesas, empleados, productos: baja lógica con `active=false` |
 | RT-07 | El server valida permisos en cada acción | Cada procedimiento tRPC aplica el guard transversal de Acceso |
 | RT-08 | Offline es el modo normal | El módulo de configuración funciona 100 % en LAN, sin dependencia de Internet |
@@ -1037,9 +1037,9 @@ Todos los routers tRPC son **adaptadores delgados** (`ARQ-CFG-01`) que delegan e
 
 - **Input** validado con Zod (schemas en `shared/`).
 - **Output** tipado.
-- **Guard transversal de Acceso** (`server/middlewares/permissions.ts`, `RT-18`).
+- **Guard transversal de Acceso** (`server/middlewares/permissions.ts`, `RT-18`). En producción la identidad se resuelve solo desde el Bearer token de sesión; `ctx.actor` inyectado o headers de actor se ignoran.
 - **Contexto de auditoría** (`server/middlewares/audit.ts`, redactando secretos según `RN-AUD-06`).
-- **Idempotencia** con `commandId` persistido en `processed_commands` para toda mutación (`RT-05`).
+- **Idempotencia** con `commandId` persistido en `processed_commands` para toda mutación (`RT-05`). El resultado guarda el hash canónico del payload: mismo payload devuelve el resultado previo sin re-ejecutar; payload distinto responde `CONFLICT` y audita `idempotency_conflict`. El cliente genera el `commandId` antes del primer intento y lo preserva en reintentos.
 
 Los nombres exactos de procedimientos y tipos se replican en `docs/esquema-v2.md` §Contratos tRPC.
 
@@ -1316,7 +1316,7 @@ Todos los errores del módulo retornan `{ code: string, message: string, field?:
 | `INVALID_INPUT` | Fallo de validación Zod | Todas |
 | `PERMISSION_DENIED` | Rol sin permiso | Todas |
 | `NOT_FOUND` | Entidad inexistente | Todas |
-| `CONFLICT` | Conflicto de unicidad (SKU, número de mesa) | 4, 6 |
+| `CONFLICT` | Conflicto de unicidad (SKU, número de mesa) o `commandId` reutilizado con payload distinto (auditado) | 4, 6, 9 |
 | `PENDING_ORDERS_EXIST` | Cambio bloqueado por comandas pendientes | 2, 4 |
 | `STATION_IN_USE` | Desactivar estación con comandas activas | 2 |
 | `MISSING_PRINTER` | Estación/categoría sin impresora o cocina sin impresora | 2, 6, 7 |
@@ -1464,6 +1464,7 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 |---|---|---|---|
 | 1.0 | 18 dic 2026 | Gabriele Grasso | Borrador inicial para aprobación |
 | 1.1 | 18 dic 2026 | Gabriele Grasso | Alineación completa con `docs/reglas.md` v1.2: fronteras `RT-11/RT-12` (routers tRPC delgados + delegación a `service.ts`), permisos estrictos para Cajero en Delivery/Caja, idempotencia compuesta en `print_jobs` + `processed_commands`, `codepage` y `supports_dle_eot` en impresoras, bypass auditado "Solo KDS" en onboarding, redacción de secretos en `audit_log`, unificación de eventos/referencias y cierre de decisiones `D-01..D-08`. Normalización de valores canónicos (`restaurante`/`bar`/`taqueria`/`cafeteria`, `kitchen`/`bar`, `printers` con estaciones `kitchen`/`bar`/`cashier`/`expo`), `feature_flags` por `(key, profile_id)` y `printer_routes` por estación + override de categoría |
+| 1.2 | 18 dic 2026 | Gabriele Grasso | Alineación con `docs/reglas.md` v1.4: idempotencia rechaza `commandId` reutilizado con payload distinto (`CONFLICT` + auditoría), cliente genera/preserva `commandId` desde el primer intento y en producción la identidad tRPC solo viene del Bearer token de sesión |
 
 **Instrucciones de versionado:**
 
@@ -1472,4 +1473,4 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 
 ---
 
-*Fin del documento v1.1. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.2. Toda modificación se versiona aquí antes de tocarse el código.*

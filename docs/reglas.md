@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.3 — Final |
+| **Versión** | 1.4 — Final |
 | **Fecha** | 17 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -279,7 +279,7 @@ Tabla completa de mapeo archivo por archivo en `docs/estado-actual-codigo.md`.
 | RN-DAT-01 | Todo importe se almacena en **centavos enteros** (MXN). El IVA (16 % por defecto, configurable) se calcula en enteros con redondeo `half-up` definido una sola vez en `shared/money.ts`; el formateo a decimales ocurre solo al presentar. |
 | RN-DAT-02 | Cada línea de venta congela **precio, costo e impuesto vigentes al momento de la venta** (versionado de precio). Cambios posteriores de catálogo nunca alteran ventas históricas. |
 | RN-DAT-03 | El inventario es un **ledger aditivo**: cada movimiento (venta, receta, entrada, ajuste, cancelación) es una fila inmutable con `resultingStock`. El stock actual es derivable y reconciliable. |
-| RN-DAT-04 | Toda acción con efecto financiero, de stock o de configuración crítica porta `commandId` (UUID), `deviceId`, `actor`, `timestamp`. El server persiste `commandId` en `processed_commands` (`UNIQUE(command_id)`) dentro de la misma transacción y devuelve el resultado previo ante replays sin duplicar efectos. |
+| RN-DAT-04 | Toda acción con efecto financiero, de stock o de configuración crítica porta `commandId` (UUID), `deviceId`, `actor`, `timestamp`. El server persiste `commandId` en `processed_commands` (`UNIQUE(command_id)`) dentro de la misma transacción y devuelve el resultado previo ante replays sin duplicar efectos. El replay exige payload equivalente (hash canónico); reutilizar un `commandId` con payload distinto se rechaza con `CONFLICT`, se audita como `idempotency_conflict` y no re-ejecuta el handler. El cliente genera el `commandId` antes del primer intento y lo preserva en reintentos. |
 | RN-DAT-05 | Cada transacción confirmada escribe su evento en el **outbox** en la misma transacción atómica. Un worker posterior lo entrega (impresión, eventos, nube futura). |
 | RN-DAT-06 | Timestamps en ISO-8601 UTC. **El reloj del server es la autoridad**; los clientes no aportan hora de negocio. |
 | RN-DAT-07 | SQLite en modo WAL + `synchronous=FULL`; cada acción de negocio es una transacción `BEGIN IMMEDIATE … COMMIT/ROLLBACK`. |
@@ -295,6 +295,7 @@ El DDL completo y los contratos de eventos/tRPC están en `docs/esquema-v2.md`.
 
 - Migración automática al arranque si se detecta `pos_state(id=1)`: crear respaldo verificado previo (RN-BAK-04), parsear blob, insertar en tablas, verificar totales (ventas, stock, contadores) y **respaldar/cuarentenar el blob original** antes de marcar la migración como completada (idempotente).
 - Estado corrupto → cuarentena en `recovered/` (ya existe ✅) y arranque limpio con aviso.
+- Re-migración manual (`scripts/remigrate-v2.mjs`): no-op si la base ya migró con el mismo hash; divergencia o `not_ready` exigen `--force` explícito; antes de limpiar tablas crea y verifica `backups/remigrate-<timestamp>.bak`; registra hash antes/después y filas limpiadas por tabla. La reconciliación de stock es aditiva y deduplicada por producto (`product_id`, `type='adjustment'`, `reason='Conciliación de migración v1→v2'`, id determinista).
 - Mapeos obligatorios: perfil `restaurant` → `restaurante`, `cafe` → `cafeteria`; producto `type` → flags `sellable`/`ingredient` (un `ingredient` actual queda con `sellable=0, ingredient=1`; un `sellable` actual queda con `sellable=1, ingredient=0`); `price`/`cost` decimales actuales × 100 → `price_cents`/`cost_cents` (los datos semilla actuales se tratan como MXN para el piloto); `stock` actual se convierte en movimiento inicial `in` del ledger.
 
 ### 5.4 Respaldos y recuperación
@@ -315,7 +316,7 @@ Toda respuesta de error de negocio usa `{ code, message, field? }`. El `message`
 | `INVALID_INPUT` | Fallo de validación Zod |
 | `PERMISSION_DENIED` | Rol sin permiso |
 | `NOT_FOUND` | Entidad inexistente |
-| `CONFLICT` | Conflicto de unicidad (SKU, número de mesa) |
+| `CONFLICT` | Conflicto de unicidad (SKU, número de mesa) o `commandId` reutilizado con payload distinto (auditado) |
 | `PENDING_ORDERS_EXIST` | Cambio bloqueado por comandas pendientes |
 | `STATION_IN_USE` | Desactivar estación con comandas activas |
 | `MISSING_PRINTER` | Categoría/estación sin impresora o cocina sin impresora |
@@ -653,6 +654,7 @@ Checklist §6.15; router dedicado sin internet; IPs fijas por reserva DHCP; fire
 
 - **Socket.io:** CORS con lista blanca (`POS_ALLOWED_ORIGINS`; por defecto `http://localhost:*` y `http://127.0.0.1:*`, más las IPs locales y el host configurado del servidor). El origen comodín es error de arranque en producción. Token de sesión obligatorio en el handshake.
 - **HTTP:** cuerpo JSON y urlencoded limitado a 1 MB (`413` si se excede). Los headers `x-actor-*` / `x-pos-actor` se ignoran en tRPC, Express y Socket.io.
+- **Identidad tRPC:** en producción `ctx.actor` solo se resuelve desde el Bearer token de sesión; cualquier actor inyectado en el contexto o en headers se ignora.
 
 ---
 
@@ -722,6 +724,7 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.1 | 18 dic 2026 | Incorporada §4 (responsabilidades, propiedad de datos, fronteras, enforcement, violaciones del repo); reglas RT-11..RT-20; corregida duplicación en pruebas de aceptación; añadidas P-12/P-13, §13 de decisiones abiertas y control de cambios |
 | 1.2 | 18 dic 2026 | Alineación oficial con `docs/modulo-configuracion.md` v1.1: fronteras tRPC/Socket.io y delegación de Configuración vía `service.ts`; `processed_commands` e idempotencia compuesta en `print_jobs`; cola serializada por IP y codepage ESC/POS; flags combinables + `trackStock`; `RN-AUD-06` (redacción de secretos); cierre de decisiones D-01..D-08; permisos estrictos en Delivery/Caja; añadidas §0.1 convenciones canónicas y §5.5 códigos de error; defaults de features normalizados; `pickup.enabled` añadido |
 | 1.3 | 17 dic 2026 | Endurecimiento de red (F2-15): Socket.io exige token de sesión en el handshake y valida rol mínimo por evento con auditoría de denegados; login por PIN pasa a `POST /api/auth/login` y se retira `auth:pin` de Socket.io; CORS en lista blanca con error de arranque ante origen comodín en producción; límite de cuerpo HTTP de 1 MB; headers de actor ignorados en todos los transportes |
+| 1.4 | 18 dic 2026 | Idempotencia endurecida: replay con payload distinto se rechaza con `CONFLICT` y auditoría `idempotency_conflict`; el cliente genera y preserva `commandId` desde el primer intento; en producción la identidad tRPC solo proviene del Bearer token de sesión (se ignora `ctx.actor` inyectado); re-migración v1→v2 con no-op por hash, guardas `--force`, respaldo `.bak` verificado y reconciliación de stock deduplicada |
 
 ---
 
