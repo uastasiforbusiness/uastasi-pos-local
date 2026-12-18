@@ -6,7 +6,7 @@
 | **Documento** | `docs/esquema-v2.md` |
 | **Versión** | 1.2 — Aprobado para F2/F3 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.7 (§5, §8, §0.1) |
+| **Documento padre** | `docs/reglas.md` v1.8 (§5, §8, §0.1) |
 | **Documentos relacionados** | `docs/modulo-configuracion.md` v1.2 · `docs/modulo-impresion.md` |
 
 ---
@@ -566,7 +566,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 | `auth:logout` | `{ commandId?: string }` | autenticado | `{ ok: true }` |
 | `order:create` | `{ commandId, origin, tableId?, customerName?, phone?, address?, zoneId?, note?, items: [{ productId, qty, note? }], paymentMethod? }` | `admin`, `cashier`, `waiter` | `{ orderIds: string[], deliveryId: string \| null, groupId: string }` |
 | `order:status` | `{ commandId, orderId, status, reason? }` | `admin`, `kitchen` | `{ ok: true, seq: number }` |
-| `kds:ack` | `{ commandId, screenId, lastSeq }` | `kitchen` | `{ ackedSeq: number }` (F3) |
+| `kds:ack` | `{ commandId?, screenId, lastSeq }` | `admin`, `kitchen` | `{ ackedSeq: number }` (idempotente; persiste `kds_acks`) |
 | `delivery:update` | `{ commandId, deliveryId, update: { status?, courierId? } }` | `admin`, `cashier`, `courier` (solo asignados) | `{ ok: true }` |
 | `table:checkout` | `{ commandId, tableId, paymentMethod, payments?: [{ method, amountCents, label? }] }` | `admin`, `cashier` | `Sale` |
 | `table:transfer` | `{ commandId, fromTableId, toTableId }` | `admin`, `cashier`, `waiter` | `{ ok: true, orderIds: string[] }` |
@@ -582,7 +582,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 | Evento | Payload | Receptores |
 |---|---|---|
 | `order:created` | `{ eventId, commandId, deviceId, actor, timestamp, seq, orderId, groupId, station, origin, tableId?, tableName?, deliveryId?, customerName, items: [{ productId, name, qty, note?, station }], note }` | KDS de la estación, expo, caja, mesero |
-| `order:statusChanged` | `{ eventId, commandId, deviceId, actor, timestamp, seq, orderId, station, status, previousStatus }` | Mesero, caja, delivery, KDS de la estación |
+| `order:statusChanged` | `{ eventId, commandId, deviceId, actor, timestamp, seq, orderId, station, status, previousStatus, statusSeq? }` | Mesero, caja, delivery, KDS de la estación |
 | `delivery:updated` | `{ eventId, commandId, deviceId, actor, timestamp, seq, deliveryId, status, courierId, paymentStatus }` | Delivery, caja, admin, courier asignado |
 | `sale:completed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, saleId, folio, totalCents, subtotalCents, taxCents, paymentMethod, payments: [{ method, amountCents, label? }], orderIds }` | Admin, cajero, reportes |
 | `shift:closed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, shiftId, expectedCents, countedCents, differenceCents }` | Admin, cajero |
@@ -601,7 +601,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 | `auth:expired` | `{ reason: 'idle' \| 'logout' \| 'backup_restore', message? }` | Estación afectada / todas |
 | `state:snapshot` | `{ generatedAt, seq, ...estadoFiltradoPorRol }` | Estación autenticada que lo solicita (reconexión) |
 
-**Solicitud de snapshot:** el cliente emite `state:request` (sin payload) tras `auth:pin`/`auth:resume` o reconexión; el server responde `state:snapshot` solo a ese socket, con el estado filtrado por su rol. No se difunde estado completo en cada acción (`RN-RT-02`).
+**Solicitud de snapshot:** el cliente emite `state:request { lastSeq?, screenId? }` tras `auth:pin`/`auth:resume` o reconexión; el server responde `state:snapshot` solo a ese socket, con el estado filtrado por su rol, y luego reenvía en orden los eventos de `event_outbox` con `seq > max(lastSeq, kds_acks.last_seq)` filtrados por rol/estación. El server no re-emite `seq ≤ ack`; el cliente usa `seq` para deduplicar. No se difunde estado completo en cada acción (`RN-RT-02`).
 
 **Filtrado por rol del snapshot:**
 - `kitchen`: `settings` mínimos (features, negocio), `orders` de su estación, `products` vendibles (sin costos), `tables` (si aplica), `permissions`, `server` mínimo. **Sin** `sales`, `shifts`, `cashMovements`, `audit`, `employees` (solo nombre del actor en órdenes), `reports`.
@@ -688,3 +688,4 @@ SELECT status, COUNT(*) FROM print_jobs GROUP BY status;
 |---|---|---|
 | 1.0 | 18 dic 2026 | DDL v2 inicial, contratos Socket.io/tRPC, protocolo de migración y sincronización de stock (`docs/reglas.md` v1.3) |
 | 1.1 | 18 dic 2026 | Protocolo de re-migración endurecido: no-op por hash, `--force` en `diverged`/`not_ready`, respaldo `.bak` verificado, logs de tablas/hash, dedupe del ajuste de stock; conflicto de `commandId` por payload y frontera de dinero legado (`F2-16`) documentados |
+| 1.2 | 18 dic 2026 | F3-02: contrato `kds:ack` con roles `admin`/`kitchen` y watermark persistido; `state:request` acepta `{ lastSeq?, screenId? }` y entrega snapshot + replay `seq > lastSeq` desde `event_outbox` sin re-emitir `seq ≤ ack`; `order:statusChanged` incluye `statusSeq?` |

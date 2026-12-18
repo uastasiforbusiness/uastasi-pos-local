@@ -98,6 +98,8 @@ export function usePosSession() {
       const seq = typeof payload?.seq === "number" ? payload.seq : lastSeqRef.current;
       lastSeqRef.current = Math.max(lastSeqRef.current, seq);
       setSnapshot(payload);
+      // La base del snapshot refleja el estado al momento de reconectar.
+      void utils.invalidate();
     };
 
     const onResume = async () => {
@@ -131,7 +133,9 @@ export function usePosSession() {
     const onIncremental = (type: PosRealtimeEventType) => (payload: Record<string, unknown>) => {
       const event: PosRealtimeEvent = { type, payload: payload ?? {} };
       const seq = eventSeq(payload);
-      if (seq !== null) lastSeqRef.current = Math.max(lastSeqRef.current, seq);
+      // Dedupe por seq: un replay/reintento con seq ya procesado no duplica efectos.
+      if (seq !== null && seq <= lastSeqRef.current) return;
+      if (seq !== null) lastSeqRef.current = seq;
       setSnapshot(current => applySnapshotEvent(current, event));
       void utils.invalidate();
       if (requiresSnapshotRefresh(event)) scheduleSnapshot();

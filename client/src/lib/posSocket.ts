@@ -5,6 +5,9 @@ export type SocketResult<T> = { ok: boolean; data?: T; error?: string; code?: st
 
 const deviceId = newCommandId();
 
+/** Identidad estable de esta pantalla para el watermark KDS (`kds_acks`). */
+export const posClientId = deviceId;
+
 // Sin conexión automática: Socket.io exige token de sesión en el handshake.
 export const posSocket = io({
   autoConnect: false,
@@ -13,7 +16,7 @@ export const posSocket = io({
 
 /** Conecta (o reconecta) el socket enviando el token de sesión en `auth`. */
 export function connectPosSocket(token: string): void {
-  posSocket.auth = { token };
+  posSocket.auth = { token, deviceId, screenId: deviceId };
   if (!posSocket.connected) posSocket.connect();
 }
 
@@ -59,7 +62,12 @@ function withCommandId(payload: unknown): unknown {
  * confirma que el servidor atendió la solicitud.
  */
 export function requestStateSnapshot(lastSeq = 0): Promise<void> {
-  return requestPos<void>("state:request", { lastSeq });
+  return requestPos<void>("state:request", { lastSeq, screenId: deviceId });
+}
+
+/** Confirma hasta `lastSeq` procesado por esta pantalla KDS (`kds:ack`). */
+export function acknowledgeKds(lastSeq: number): Promise<{ ackedSeq: number }> {
+  return requestPos<{ ackedSeq: number }>("kds:ack", { screenId: deviceId, lastSeq });
 }
 
 export function requestPos<T>(event: string, payload: unknown = {}): Promise<T> {

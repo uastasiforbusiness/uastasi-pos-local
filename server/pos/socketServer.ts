@@ -27,6 +27,11 @@ import {
   currentEventSeq,
   filterEventForSession,
   nextEventSeq,
+  ackKdsWatermark,
+  isSeqAckedForScreen,
+  recordOutboxEvent,
+  replayEventsForSession,
+  resolveReplayAfterSeq,
   type RealtimeEvent,
 } from "../modules/tiempo-real/service";
 import {
@@ -55,6 +60,7 @@ const CLIENT_EVENT_POLICY: Record<string, EventPolicy> = {
   "auth:logout": { permission: "pos", roles: ALL_ROLES },
   "order:create": { permission: "pos", roles: ["admin", "cashier", "waiter"] },
   "order:status": { permission: "kds", roles: ["admin", "kitchen"] },
+  "kds:ack": { permission: "kds", roles: ["admin", "kitchen"] },
   "delivery:update": { permission: "delivery", roles: ["admin", "cashier", "courier"] },
   "table:transfer": { permission: "tables", roles: ["admin", "cashier", "waiter"] },
   "table:checkout": { permission: "cash", roles: ["admin", "cashier"] },
@@ -118,6 +124,43 @@ function socketHeader(socket: Socket, name: string): string | undefined {
 
 function socketDeviceId(socket: Socket): string {
   return socketHeader(socket, "deviceId") ?? socketHeader(socket, "x-device-id") ?? `socket:${socket.id}`;
+}
+
+/** Identidad de pantalla KDS: payload explícito o handshake/device persistido en el socket. */
+function socketScreenId(socket: Socket, payload?: Record<string, unknown>): string | undefined {
+  for (const key of ["screenId", "screen_id", "screen"]) {
+    const value = payload?.[key];
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  const stored = socket.data.screenId;
+  if (typeof stored === "string" && stored.trim()) return stored.trim();
+  return (
+    socketHeader(socket, "screenId") ??
+    socketHeader(socket, "x-screen-id") ??
+    socketHeader(socket, "deviceId") ??
+    socketHeader(socket, "x-device-id") ??
+    socketDeviceId(socket)
+  );
+}
+
+function requestObject(payload: unknown): Record<string, unknown> {
+  return typeof payload === "object" && payload !== null
+    ? (payload as Record<string, unknown>)
+    : {};
+}
+
+function requestedLastSeq(payload: Record<string, unknown>): number | undefined {
+  const raw = payload.lastSeq ?? payload.last_seq;
+  if (typeof raw === "number" && Number.isInteger(raw) && raw >= 0) return raw;
+  return undefined;
+}
+
+function hasExplicitScreenId(socket: Socket, payload: Record<string, unknown>): boolean {
+  for (const key of ["screenId", "screen_id", "screen"]) {
+    const value = payload[key];
+    if (typeof value === "string" && value.trim()) return true;
+  }
+  return ["screenId", "x-screen-id"].some(key => Boolean(socketHeader(socket, key)));
 }
 
 /** Estación declarada opcionalmente por el handshake (`kitchen`/`bar`). */
@@ -229,17 +272,17 @@ function authorizeSocketEvent(store: LocalPosStore, socket: Socket, event: strin
       detail: `FORBIDDEN: Evento sin política de permisos (${event}).`,
       newValue: { role: session.employee.role, action: event },
     });
-    throw new Error("No tienes permiso para esta operación.");
+    throw new Error("FORBIDDEN: No tienes permiso para esta operación.");
   }
   if (!policy.roles.includes(session.employee.role)) {
     auditSocketDenied(store, socket, {
       actorId: session.employee.id,
       actorName: session.employee.name,
       entityId: event,
-      detail: `El rol ${session.employee.role} no tiene el permiso ${policy.permission} para ${event}.`,
+      detail: `FORBIDDEN: El rol ${session.employee.role} no tiene el permiso ${policy.permission} para ${event}.`,
       newValue: { permission: policy.permission, role: session.employee.role, action: event },
     });
-    throw new Error("No tienes permiso para esta operación.");
+    throw new Error("FORBIDDEN: No tienes permiso para esta operación.");
   }
   return session;
 }
@@ -264,7 +307,8 @@ type PublishContext = {
 };
 
 /** Entrega un evento ya construido solo a las sesiones cuyo rol lo autoriza. */
-function dispatchRealtimeEvent(io: Server, event: RealtimeEvent): void {
+function dispatchRealtimeEvent(io: Server, store: LocalPosStore, event: RealtimeEvent): void {
+  const connection = store.getDatabaseClient().connection;
   for (const station of Array.from(io.sockets.sockets.values())) {
     const session = station.data.posSession as LocalSession | null;
     if (!session) continue;
@@ -276,6 +320,14 @@ function dispatchRealtimeEvent(io: Server, event: RealtimeEvent): void {
       )
     ) {
       continue;
+    }
+    const screenId = station.data.screenId;
+    if (typeof screenId === "string" && screenId.trim()) {
+      try {
+        if (isSeqAckedForScreen(connection, screenId.trim(), event.seq)) continue;
+      } catch {
+        // Si no se puede consultar el watermark, se conserva la entrega normal.
+      }
     }
     station.emit(event.type, event.payload);
   }
@@ -314,7 +366,15 @@ function publishDomainEvent(
     auditRealtimePolicyDenied(context.store, context.socket, context.session, type);
     return null;
   }
-  dispatchRealtimeEvent(context.io, event);
+  try {
+    recordOutboxEvent(context.store.getDatabaseClient().connection, event, {
+      commandId,
+      createdAt: typeof payload.timestamp === "string" ? payload.timestamp : undefined,
+    });
+  } catch {
+    // Un fallo del outbox no debe tumbar la mutación ya persistida; el evento se entrega igual.
+  }
+  dispatchRealtimeEvent(context.io, context.store, event);
   return event;
 }
 
@@ -377,9 +437,20 @@ function emitLegacyDeliveryUpdated(
   });
 }
 
-/** `state:request` → `state:snapshot` filtrado por rol, solo a ese socket. */
-function emitStateSnapshot(store: LocalPosStore, socket: Socket, session: LocalSession): void {
-  const seq = currentEventSeq(store.getDatabaseClient().connection);
+/** `state:request` → `state:snapshot` filtrado por rol + replay `seq > lastSeq`. */
+function emitStateSnapshot(
+  store: LocalPosStore,
+  socket: Socket,
+  session: LocalSession,
+  payload: Record<string, unknown> = {},
+): void {
+  const connection = store.getDatabaseClient().connection;
+  const screenId = socketScreenId(socket, payload);
+  if (screenId) socket.data.screenId = screenId;
+  const lastSeq = requestedLastSeq(payload);
+  const hasReplayRequest = lastSeq !== undefined || hasExplicitScreenId(socket, payload);
+  const afterSeq = resolveReplayAfterSeq(connection, { lastSeq, screenId });
+  const seq = currentEventSeq(connection);
   const snapshot = buildStateSnapshot(
     store.publicState(),
     session.employee.role,
@@ -388,6 +459,17 @@ function emitStateSnapshot(store: LocalPosStore, socket: Socket, session: LocalS
     { station: socketStation(socket) },
   );
   socket.emit(TiempoRealEvents.StateSnapshot, snapshot);
+  if (!hasReplayRequest) return;
+  const replay = replayEventsForSession(connection, {
+    afterSeq,
+    screenId,
+    role: session.employee.role,
+    employeeId: session.employee.id,
+    station: socketStation(socket),
+  });
+  for (const event of replay) {
+    socket.emit(event.type, event.payload);
+  }
 }
 
 function clearStationSessions(io: Server) {
@@ -410,7 +492,12 @@ function broadcastPrintEvents(io: Server, store: LocalPosStore) {
     const seq = nextEventSeq(store.getDatabaseClient().connection);
     const realtimeEvent = buildRealtimeEvent(event.type, { ...event.payload, seq });
     if (!realtimeEvent) return;
-    dispatchRealtimeEvent(io, realtimeEvent);
+    try {
+      recordOutboxEvent(store.getDatabaseClient().connection, realtimeEvent);
+    } catch {
+      // El outbox no bloquea la impresión.
+    }
+    dispatchRealtimeEvent(io, store, realtimeEvent);
   });
 }
 
@@ -619,8 +706,37 @@ export function registerPosSocket(
             : () => undefined;
       try {
         const session = authorizeSocketEvent(store, socket, TiempoRealEvents.StateRequest);
-        emitStateSnapshot(store, socket, session);
+        const request = typeof payload === "function" ? {} : requestObject(payload);
+        emitStateSnapshot(store, socket, session, request);
         ack({ ok: true });
+      } catch (error) {
+        handleSocketFailure(socket, ack, error);
+      }
+    });
+
+    socket.on("kds:ack", (payload: unknown, ackArg?: Ack) => {
+      const ack: Ack =
+        typeof payload === "function"
+          ? (payload as Ack)
+          : typeof ackArg === "function"
+            ? ackArg
+            : () => undefined;
+      try {
+        authorizeSocketEvent(store, socket, "kds:ack");
+        const request = requestObject(payload);
+        const screenId = socketScreenId(socket, request);
+        const lastSeq = request.lastSeq ?? request.last_seq;
+        if (!screenId) {
+          throw new Error("INVALID_INPUT: screenId es obligatorio.");
+        }
+        if (typeof lastSeq !== "number" || !Number.isInteger(lastSeq) || lastSeq < 0) {
+          throw new Error("INVALID_INPUT: lastSeq debe ser un entero >= 0.");
+        }
+        const result = store.getDatabaseClient().withTransaction(tx =>
+          ackKdsWatermark(tx.connection, { screenId, lastSeq }),
+        );
+        socket.data.screenId = screenId;
+        ack({ ok: true, data: { ackedSeq: result.ackedSeq } });
       } catch (error) {
         handleSocketFailure(socket, ack, error);
       }
@@ -686,11 +802,15 @@ export function registerPosSocket(
           payload.commandId,
         );
         if (previous && previousStatus && previousStation) {
+          const updated = (store.publicState().orders as LegacyOrder[]).find(
+            order => order.id === previous.id,
+          );
           publishDomainEvent(context(current), payload, "order:statusChanged", {
             orderId: previous.id,
             station: previousStation,
             status: payload.status,
             previousStatus,
+            ...(typeof updated?.statusSeq === "number" ? { statusSeq: updated.statusSeq } : {}),
           });
         }
         return data;

@@ -4,6 +4,7 @@ import type { OrderStatus, Station } from "@shared/types";
 import { SectionIntro } from "@/components/pos/Primitives";
 import { newCommandId } from "@/lib/commandId";
 import { minutesSince } from "@/lib/posFormat";
+import { acknowledgeKds } from "@/lib/posSocket";
 import { snapshotSettings, type PosSnapshot } from "@/lib/posSnapshot";
 import { trpc } from "@/lib/trpc";
 
@@ -45,6 +46,12 @@ export default function KdsView({
     const timer = window.setInterval(() => setClockTick(tick => tick + 1), 30_000);
     return () => window.clearInterval(timer);
   }, []);
+
+  useEffect(() => {
+    const seq = snapshot?.seq;
+    if (typeof seq !== "number" || !kdsQuery.isSuccess || kdsQuery.isFetching) return;
+    void acknowledgeKds(seq).catch(() => undefined);
+  }, [snapshot?.seq, kdsQuery.isSuccess, kdsQuery.isFetching, kdsQuery.dataUpdatedAt]);
 
   const stations = [
     settings.features.kitchenStation ? "kitchen" : null,

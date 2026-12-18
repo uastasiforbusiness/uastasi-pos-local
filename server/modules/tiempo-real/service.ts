@@ -19,7 +19,7 @@ import type {
   RealtimeEvent,
   StateSnapshotPayload,
 } from "./events";
-
+import { TiempoRealRepo } from "./repo";
 export type { RealtimeEvent } from "./events";
 
 type Snapshot = {
@@ -292,4 +292,198 @@ export function resetConnectedSocketCount(): void {
 export function adjustConnectedSocketCount(delta: number): number {
   connectedSocketCount = Math.max(0, connectedSocketCount + Math.trunc(delta));
   return connectedSocketCount;
+}
+
+/* -------------------------------------------------------------------------- */
+/* KDS idempotente: watermark por pantalla y replay (F3-02)                   */
+/* -------------------------------------------------------------------------- */
+
+export type TiempoRealErrorCode = "INVALID_INPUT" | "NOT_FOUND";
+
+export class TiempoRealError extends Error {
+  constructor(
+    readonly code: TiempoRealErrorCode,
+    message: string,
+  ) {
+    super(`${code}: ${message}`);
+    this.name = "TiempoRealError";
+  }
+}
+
+export type KdsAckInput = {
+  screenId: string;
+  lastSeq: number;
+  updatedAt?: string;
+};
+
+export type KdsAck = {
+  screenId: string;
+  lastSeq: number;
+  updatedAt: string;
+};
+
+export type KdsAckResult = KdsAck & {
+  ackedSeq: number;
+  changed: boolean;
+};
+
+export type RecordOutboxOptions = {
+  commandId?: string | null;
+  createdAt?: string;
+};
+
+export type ReplayEventsInput = {
+  afterSeq?: number;
+  screenId?: string;
+  role: Role;
+  employeeId?: string;
+  station?: Station;
+  limit?: number;
+};
+
+function requireScreenId(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new TiempoRealError("INVALID_INPUT", "screenId es obligatorio.");
+  }
+  const screenId = value.trim();
+  if (screenId.length > 128) {
+    throw new TiempoRealError("INVALID_INPUT", "screenId excede 128 caracteres.");
+  }
+  return screenId;
+}
+
+function requireSeq(value: unknown, field: string): number {
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 0) {
+    throw new TiempoRealError("INVALID_INPUT", `${field} debe ser un entero >= 0.`);
+  }
+  return value;
+}
+
+/** Watermark actual de una pantalla KDS; `null` si aún no confirma secuencia. */
+export function getKdsAck(db: SqliteDb, screenId: string): KdsAck | null {
+  if (typeof screenId !== "string" || !screenId.trim()) return null;
+  const row = new TiempoRealRepo(db).getKdsAck(screenId.trim());
+  if (!row) return null;
+  return { screenId: row.screen_id, lastSeq: row.last_seq, updatedAt: row.updated_at };
+}
+
+/**
+ * `kds:ack { screenId, lastSeq }`: persiste el watermark en `kds_acks`.
+ * - Igual o menor al actual: no-op idempotente (no cambia DB ni `updated_at`).
+ * - Mayor: avanza el watermark.
+ */
+export function ackKdsWatermark(db: SqliteDb, input: KdsAckInput): KdsAckResult {
+  const screenId = requireScreenId(input.screenId);
+  const lastSeq = requireSeq(input.lastSeq, "lastSeq");
+  const repo = new TiempoRealRepo(db);
+  const existing = repo.getKdsAck(screenId);
+  if (existing && lastSeq <= existing.last_seq) {
+    return {
+      screenId,
+      lastSeq: existing.last_seq,
+      ackedSeq: existing.last_seq,
+      updatedAt: existing.updated_at,
+      changed: false,
+    };
+  }
+  const updatedAt = input.updatedAt ?? new Date().toISOString();
+  repo.upsertKdsAck(screenId, lastSeq, updatedAt);
+  return { screenId, lastSeq, ackedSeq: lastSeq, updatedAt, changed: true };
+}
+
+/** Alias corto para adaptadores/servicios. */
+export const ackKds = ackKdsWatermark;
+
+/** Inicio efectivo de replay: nunca re-emite `seq <= watermark` de la pantalla. */
+export function resolveReplayAfterSeq(
+  db: SqliteDb,
+  input: { lastSeq?: number; screenId?: string } = {},
+): number {
+  const requested = input.lastSeq === undefined ? 0 : requireSeq(input.lastSeq, "lastSeq");
+  const ack = input.screenId ? getKdsAck(db, input.screenId) : null;
+  return Math.max(requested, ack?.lastSeq ?? 0);
+}
+
+export function isSeqAckedForScreen(db: SqliteDb, screenId: string, seq: number): boolean {
+  const ack = getKdsAck(db, screenId);
+  return ack !== null && ack.lastSeq >= seq;
+}
+
+/**
+ * Guarda el evento incremental en `event_outbox` para replay tras reconexión.
+ * Idempotente por `event_id`/`seq` (`INSERT OR IGNORE`); sin secretos.
+ */
+export function recordOutboxEvent(
+  db: SqliteDb,
+  event: RealtimeEvent,
+  options: RecordOutboxOptions = {},
+): void {
+  const payload = event.payload as Record<string, unknown>;
+  const payloadEventId = typeof payload.eventId === "string" ? payload.eventId.trim() : "";
+  const eventId = payloadEventId || `event:${event.seq}:${event.type}`;
+  const commandId =
+    options.commandId !== undefined
+      ? options.commandId
+      : typeof payload.commandId === "string" && payload.commandId.trim()
+        ? payload.commandId.trim()
+        : null;
+  const createdAt =
+    options.createdAt ??
+    (typeof payload.timestamp === "string" && payload.timestamp
+      ? payload.timestamp
+      : new Date().toISOString());
+  new TiempoRealRepo(db).insertOutboxEvent({
+    id: eventId,
+    event_id: eventId,
+    seq: event.seq,
+    event_type: event.type,
+    payload_json: JSON.stringify(event.payload),
+    command_id: commandId,
+    created_at: createdAt,
+    delivered_at: null,
+    attempts: 0,
+    last_error: null,
+  });
+}
+
+/**
+ * Eventos incrementales persistidos con `seq > afterSeq`, filtrados por rol,
+ * estación KDS y asignación de repartidor, en orden ascendente de `seq`.
+ * Si se pasa `screenId`, también respeta el watermark ya confirmado por esa
+ * pantalla (nunca re-emite `seq <= ack`).
+ */
+export function replayEventsForSession(
+  db: SqliteDb,
+  input: ReplayEventsInput,
+): RealtimeEvent[] {
+  const afterSeq = resolveReplayAfterSeq(db, {
+    lastSeq: input.afterSeq ?? 0,
+    screenId: input.screenId,
+  });
+  const limit = Math.max(1, Math.min(Math.floor(input.limit ?? 500), 1_000));
+  const rows = new TiempoRealRepo(db).listOutboxEventsAfter(afterSeq, limit);
+  const events: RealtimeEvent[] = [];
+  for (const row of rows) {
+    let payload: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(row.payload_json) as unknown;
+      if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) continue;
+      payload = parsed as Record<string, unknown>;
+    } catch {
+      continue;
+    }
+    const event = buildRealtimeEvent(row.event_type, payload);
+    if (!event) continue;
+    if (
+      !filterEventForSession(
+        event,
+        { role: input.role, employeeId: input.employeeId },
+        { station: input.station },
+      )
+    ) {
+      continue;
+    }
+    events.push(event);
+  }
+  return events;
 }

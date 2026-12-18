@@ -105,6 +105,8 @@ export type Order = {
   origin: "direct" | "table" | "delivery" | "pickup";
   station: Station;
   status: OrderStatus;
+  /** Secuencia de cambios de estado de esta comanda (F2-05/F3-02). */
+  statusSeq: number;
   tableId: string | null;
   tableName: string | null;
   deliveryId: string | null;
@@ -457,6 +459,10 @@ function normalizeStoreData(parsed: unknown): Data {
       origin: (source.origin ?? "direct") as Order["origin"],
       station: source.station === "bar" ? "bar" : "kitchen",
       status: (source.status ?? "pending") as OrderStatus,
+      statusSeq:
+        typeof source.statusSeq === "number" && Number.isInteger(source.statusSeq) && source.statusSeq >= 0
+          ? source.statusSeq
+          : 0,
       tableId: typeof source.tableId === "string" ? source.tableId : null,
       tableName: typeof source.tableName === "string" ? source.tableName : null,
       deliveryId: typeof source.deliveryId === "string" ? source.deliveryId : null,
@@ -1127,7 +1133,7 @@ export class LocalPosStore {
     const createdOrders: Order[] = [];
     for (const [station, items] of Array.from(groups.entries())) {
       const order: Order = {
-        id: randomUUID(), code: this.nextCode("order", "ORD"), groupId, origin: input.origin, station, status: "pending",
+        id: randomUUID(), code: this.nextCode("order", "ORD"), groupId, origin: input.origin, station, status: "pending", statusSeq: 0,
         tableId: table?.id || null, tableName: table?.name || null, deliveryId: delivery?.id || null,
         customerName: input.customerName?.trim() || table?.name || "Mostrador", note: input.note?.trim() || "", items,
         createdAt: now(), createdBy: actor.name, paymentStatus: input.paymentMethod ? "paid" : "unpaid", paymentMethod: input.paymentMethod || null, paidAt: input.paymentMethod ? now() : null,
@@ -1152,6 +1158,7 @@ export class LocalPosStore {
     const alreadyPrepared = order.status === "ready" || order.status === "delivered";
     if (status === "cancelled") this.restoreOrderStock(order, employeeId);
     order.status = status;
+    order.statusSeq = (order.statusSeq || 0) + 1;
     if (order.deliveryId) this.syncDeliveryFromOrders(order.deliveryId);
     this.audit(actor.name, "KDS", `${order.code} cambió a ${status}.`);
     const command = commandId?.trim() || randomUUID();

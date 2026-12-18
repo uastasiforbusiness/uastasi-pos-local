@@ -4,8 +4,8 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.7 — Final |
-| **Fecha** | 17 de diciembre de 2026 |
+| **Versión** | 1.8 — Final |
+| **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
 | **Estado** | Aprobado para implementación |
@@ -383,7 +383,7 @@ pending ──→ preparing ──→ ready ──→ delivered
 - **RN-KDS-03**: **Compleción en dos niveles**: "listo en cocina" ≠ "entregado al cliente"; el expo confirma la entrega [2].
 - **RN-KDS-04**: Modificadores, notas y alergias con prominencia visual; código de color por estado (nuevo/preparando/listo/retrasado) [5].
 - **RN-KDS-05**: Temporizador por comanda y métricas de tiempo por estación (cuellos de botella) [5].
-- **RN-KDS-06**: Los ack del KDS son idempotentes con marca de agua de secuencia; reconectar **no duplica ni pierde tickets** (pendiente, F3).
+- **RN-KDS-06**: Los ack del KDS son idempotentes con marca de agua de secuencia persistida por pantalla en `kds_acks(screen_id, last_seq, updated_at)`; un ack repetido o menor es no-op. Al reconectar, el cliente envía `state:request { lastSeq, screenId }` y el server responde snapshot actual + eventos de `event_outbox` con `seq > lastSeq` (nunca `seq ≤ ack`); así **no duplica ni pierde tickets** ✅.
 - **RN-KDS-07**: Course firing configurable antes del go-live; nunca todos los tiempos de una mesa disparados a la vez por defecto [5].
 - **RN-KDS-08**: Si una pantalla KDS cae, **fallback a impresión en papel** de esa estación (se resuelve con el módulo de impresión, F3).
 
@@ -584,7 +584,7 @@ Todo evento lleva `eventId`, `commandId`, `deviceId`, `actor`, `timestamp` y nú
 | `auth:expired` | Server | Estación afectada / todas | `reason` (`idle` / `logout` / `backup_restore`) |
 | `state:snapshot` | Server (bajo demanda) | Estación reconectada | estado filtrado por rol |
 
-Todo socket **DEBE** presentar un token de sesión válido en el handshake (`auth.token` o `Authorization: Bearer`); sin token o con token inválido se rechaza la conexión con `AUTH_FAILED` y se audita. El login por PIN se realiza por `POST /api/auth/login` (JSON `{ pin }`) y devuelve `{ token, employee }`; el evento Socket.io `auth:pin` se retira. Tras conectar, el cliente puede solicitar el snapshot con `state:request` (sin payload); el server responde `state:snapshot` solo a ese socket. Cada evento de Socket.io valida el rol mínimo de §7 en el servidor y audita los intentos denegados (`permission_denied`).
+Todo socket **DEBE** presentar un token de sesión válido en el handshake (`auth.token` o `Authorization: Bearer`); sin token o con token inválido se rechaza la conexión con `AUTH_FAILED` y se audita. El login por PIN se realiza por `POST /api/auth/login` (JSON `{ pin }`) y devuelve `{ token, employee }`; el evento Socket.io `auth:pin` se retira. Tras conectar, el cliente puede solicitar el snapshot con `state:request` (payload opcional `{ lastSeq?, screenId? }`); el server responde `state:snapshot` solo a ese socket y, si envía `lastSeq` o `screenId` con watermark, reenvía los eventos persistidos con `seq > lastSeq`/ack. Cada evento de Socket.io valida el rol mínimo de §7 en el servidor y audita los intentos denegados (`permission_denied`).
 
 **Asignación de `seq`:** `event_outbox.seq` es un entero monotónico global que se toma de `sequences(name='event')` dentro de la misma transacción del evento. Para KDS, `kds:ack { screenId, lastSeq }` persiste el watermark en `kds_acks(screen_id, last_seq)`; reconectar entrega snapshot + eventos con `seq > last_seq`. El cliente nunca guarda el watermark (`RT-01`).
 
@@ -735,7 +735,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.5 | 18 dic 2026 | F2-17: `RN-PAG-07/08` distinguen efectivo asignado (`cash_assigned_cents`) y efectivo entregado (`cash_tendered_cents`) con vuelto en centavos; el cobro se valida antes de mutar estado y el reintento no requiere recargar; código `INSUFFICIENT_CASH_TENDERED`; columnas aditivas en `sales` |
 | 1.6 | 18 dic 2026 | F2-18: `RN-CAJ-07` define la titularidad del turno (`shifts.opened_by`): solo el titular cierra su turno, Admin puede cerrar otro con excepción auditada `close_foreign`, y un turno legacy sin titular solo lo cierra Admin; nuevo código `SHIFT_NOT_OWNER` mapeado a `FORBIDDEN`; guard `canCloseShift` en `middlewares/permissions.ts` |
 | 1.7 | 18 dic 2026 | F3-01: `RN-SES-02/03` implementadas (idle por rol, job de expiración, `auth:expired reason='idle'` sin cerrar fichaje, persistencia en `sessions`); columna aditiva `sessions.revoked_reason` (`idle`/`logout`/`backup_restore`/`expired`); cierre de turno revoca sesiones del titular y cierra su fichaje; defaults incluyen Repartidor 10 min |
+| 1.8 | 18 dic 2026 | F3-02: `RN-KDS-06` implementada: `kds_acks` persiste watermark por pantalla, `kds:ack { screenId, lastSeq }` idempotente/no-op si retrocede, `event_outbox` almacena eventos con `seq` global y `state:request { lastSeq?, screenId? }` entrega snapshot + replay `seq > lastSeq` (nunca `seq ≤ ack`, filtrado por rol/estación); `orders.status_seq` marca cambios de estado; cliente deduplica por `seq` |
 
 ---
 
-*Fin del documento v1.7. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.8. Toda modificación se versiona aquí antes de tocarse el código.*
