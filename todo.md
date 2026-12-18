@@ -27,7 +27,7 @@
 ## F2 — Datos v2 y modularización
 
 - [x] **F2-01** DDL v2 completo, migraciones, seed y vistas derivadas (`v_product_stock`, `v_table_status`) ✅ 17 dic 2026: `server/db/schema.ts` con DDL normativo de todas las tablas v2 restantes, CHECK, índices únicos y vistas; `applyCoreSchema` compone Configuración, Auditoría, idempotencia, Impresión y esquema v2 de forma idempotente; `server/db/schema.test.ts` (4 pruebas: creación limpia/FKs, CHECK e índices parciales, stock derivado y estado de mesa derivado) verde; `tsc --noEmit` y suite completa verdes (21 archivos / 236 pruebas)
-- [ ] **F2-02** Migración automática e idempotente v1→v2 con respaldo previo, verificación de totales y cuarentena
+- [x] **F2-02** Migración automática e idempotente v1→v2 con respaldo previo, verificación de totales y cuarentena ✅ 17 dic 2026: migrador en `server/db/migrations/v2Migration.ts` (detección de `pos_state`, respaldo verificado `backups/pre-migration-*.db`, transacción atómica con mapeo a tablas v2, verificación de ventas/comandas/stock/contadores, rollback + restauración + `MIGRATION_FAILED`, cuarentena `backups/pos_state-v1-*.json` y `migration.v2_completed_at`); integrado al arranque de `LocalPosStore`; `server/db/v2Migration.test.ts` (5 pruebas: migración realista, idempotencia, fallo con rollback/restauración, estado corrupto y arranque automático) verde; `tsc --noEmit` y `vitest run` verdes (22 archivos / 241 pruebas)
 - [ ] **F2-03** Dinero en centavos (`shared/money.ts` half-up) y congelamiento de precio/costo/IVA por línea
 - [ ] **F2-04** Módulos Catálogo, Inventario y Mesas (flags combinables, `trackStock`, ledger, estado derivado)
 - [ ] **F2-05** Módulos Comandas, Delivery, Ventas y Caja (máquinas de estado, pagos mixtos, corte en centavos)

@@ -8,6 +8,7 @@ import {
   type PosTransaction,
 } from "../db/client";
 import { applyCoreSchema } from "../db/migrations";
+import { migrateV1ToV2 } from "../db/migrations/v2Migration";
 import { disposePrintRuntime } from "../trpc/printRuntime";
 import {
   ConfiguracionError,
@@ -422,6 +423,7 @@ export class LocalPosStore {
     if (existsSync(this.legacyJsonPath)) this.audit("Sistema", "MIGRACIÓN", "Datos migrados desde el archivo JSON local a SQLite.");
     if (recoveredFromCorruptState) this.audit("Sistema", "RECUPERACIÓN", "El estado guardado estaba corrupto; se preservó en la carpeta recovered y se creó una base nueva.");
     this.persist();
+    migrateV1ToV2(this.client!);
   }
 
   private quarantineCorruptState(payload: string) {
@@ -448,6 +450,7 @@ export class LocalPosStore {
     this.client = openSharedDatabase(this.dataPath);
     this.client.connection.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
     applyCoreSchema(this.client.connection);
+    migrateV1ToV2(this.client);
     this.printService = this.createPrintService(this.client.connection);
   }
 

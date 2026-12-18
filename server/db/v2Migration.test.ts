@@ -1,0 +1,751 @@
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { openDatabase, type PosDbClient } from "./client";
+import {
+  MIGRATION_ERROR_CODE,
+  migrateV1ToV2,
+  MigrationError,
+} from "./migrations/v2Migration";
+import { LocalPosStore } from "../pos/store";
+
+const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+  DatabaseSync: new (path: string) => {
+    exec: (sql: string) => void;
+    prepare: (sql: string) => {
+      get: (...params: unknown[]) => unknown;
+      all: (...params: unknown[]) => unknown[];
+      run: (...params: unknown[]) => unknown;
+    };
+    close: () => void;
+  };
+};
+
+const clients: PosDbClient[] = [];
+const stores: LocalPosStore[] = [];
+const directories: string[] = [];
+
+function createTempDirectory(prefix = "uastasi-v2-migration-"): string {
+  const directory = mkdtempSync(join(tmpdir(), prefix));
+  directories.push(directory);
+  return directory;
+}
+
+function realisticLegacyBlob() {
+  const initialAt = "2026-12-18T09:00:00.000Z";
+  const saleAt = "2026-12-18T10:05:00.000Z";
+  const deliveryAt = "2026-12-18T11:00:00.000Z";
+  const product = (
+    overrides: Record<string, unknown>,
+  ) => ({
+    type: "sellable",
+    price: 0,
+    cost: 0,
+    stock: 0,
+    minStock: 0,
+    station: "kitchen",
+    active: true,
+    emoji: "🍽️",
+    recipe: [],
+    ...overrides,
+  });
+  const movement = (
+    id: string,
+    productId: string,
+    productName: string,
+    qty: number,
+    resultingStock: number,
+    createdAt: string,
+    type = "in",
+    reason = "Stock inicial",
+  ) => ({
+    id,
+    productId,
+    productName,
+    type,
+    qty,
+    reason,
+    createdAt,
+    employeeId: "system",
+    resultingStock,
+  });
+
+  return {
+    settings: {
+      businessName: "La Recaída Bar",
+      taxRate: 0.16,
+      currency: "$",
+      deliveryFee: 20,
+      profile: "cafe",
+      features: {
+        tables: true,
+        delivery: true,
+        pickup: true,
+        kitchenStation: true,
+        barStation: true,
+      },
+      setupCompleted: true,
+      ticketDisclaimer: "Comprobante operativo no fiscal",
+      lanAddress: "192.168.1.20",
+    },
+    employees: [
+      {
+        id: "emp-admin",
+        name: "Admin",
+        role: "admin",
+        pinHash: "scrypt2:admin:salt-hash",
+        active: true,
+        hourlyRate: 0,
+      },
+      {
+        id: "emp-cashier",
+        name: "Cajera Uno",
+        role: "cashier",
+        pinHash: "scrypt2:cashier:salt-hash",
+        active: true,
+        hourlyRate: 5.5,
+      },
+      {
+        id: "emp-courier",
+        name: "Rita Reparto",
+        role: "courier",
+        pinHash: "scrypt2:courier:salt-hash",
+        active: true,
+        hourlyRate: 4.8,
+      },
+    ],
+    products: [
+      product({
+        id: "prd-burger",
+        sku: "PLA-001",
+        name: "Hamburguesa Clásica",
+        type: "sellable",
+        category: "Platos fuertes",
+        price: 120.5,
+        cost: 45.25,
+        stock: 20,
+        minStock: 5,
+        station: "kitchen",
+        emoji: "🍔",
+        recipe: [
+          { ingredientId: "ing-pan", qty: 2 },
+          { ingredientId: "ing-beef", qty: 1 },
+        ],
+      }),
+      product({
+        id: "ing-pan",
+        sku: "ING-001",
+        name: "Pan brioche",
+        type: "ingredient",
+        category: "Insumos",
+        price: 0,
+        cost: 12,
+        stock: 100.5,
+        minStock: 10,
+        station: "kitchen",
+        emoji: "🥖",
+      }),
+      product({
+        id: "ing-beef",
+        sku: "ING-002",
+        name: "Carne de res",
+        type: "ingredient",
+        category: "Insumos",
+        price: 0,
+        cost: 40,
+        stock: 78,
+        minStock: 15,
+        station: "kitchen",
+        emoji: "🥩",
+      }),
+      product({
+        id: "prd-drink",
+        sku: "BEB-001",
+        name: "Limonada",
+        type: "sellable",
+        category: "Bebidas",
+        price: 35,
+        cost: 10,
+        stock: 14,
+        minStock: 4,
+        station: "bar",
+        emoji: "🍋",
+      }),
+      product({
+        id: "prd-pastel",
+        sku: "POS-001",
+        name: "Pastel de chocolate",
+        type: "sellable",
+        category: "Postres",
+        price: 60,
+        cost: 22,
+        stock: 7,
+        minStock: 2,
+        station: "kitchen",
+        emoji: "🍰",
+      }),
+    ],
+    tables: [
+      { id: "tbl-1", name: "Mesa 1", zone: "Salón", capacity: 4, openedAt: null },
+      { id: "tbl-2", name: "Mesa 2", zone: "Salón", capacity: 2, openedAt: null },
+      { id: "tbl-3", name: "Barra 1", zone: "Barra", capacity: 2, openedAt: null },
+    ],
+    orders: [
+      {
+        id: "ord-1",
+        code: "ORD-00001",
+        groupId: "group-1",
+        origin: "direct",
+        station: "kitchen",
+        status: "delivered",
+        tableId: null,
+        tableName: null,
+        deliveryId: null,
+        customerName: "Mostrador",
+        note: "Sin cebolla",
+        items: [
+          {
+            productId: "prd-burger",
+            name: "Hamburguesa Clásica",
+            qty: 2,
+            price: 120.5,
+            cost: 45.25,
+            note: "Término medio",
+          },
+        ],
+        createdAt: saleAt,
+        createdBy: "Cajera Uno",
+        paymentStatus: "paid",
+        paymentMethod: "mixed",
+        paidAt: saleAt,
+      },
+      {
+        id: "ord-delivery",
+        code: "ORD-00002",
+        groupId: "group-2",
+        origin: "delivery",
+        station: "bar",
+        status: "ready",
+        tableId: null,
+        tableName: null,
+        deliveryId: "del-1",
+        customerName: "Cliente Delivery",
+        note: "",
+        items: [
+          {
+            productId: "prd-drink",
+            name: "Limonada",
+            qty: 1,
+            price: 35,
+            cost: 10,
+          },
+        ],
+        createdAt: deliveryAt,
+        createdBy: "Cajera Uno",
+        paymentStatus: "unpaid",
+        paymentMethod: null,
+        paidAt: null,
+      },
+    ],
+    deliveries: [
+      {
+        id: "del-1",
+        code: "DEL-00001",
+        type: "delivery",
+        customerName: "Cliente Delivery",
+        phone: "555-0101",
+        address: "Calle Falsa 123",
+        status: "ready",
+        courierId: "emp-courier",
+        createdAt: deliveryAt,
+        fee: 20,
+        paymentStatus: "unpaid",
+        paymentMethod: null,
+      },
+    ],
+    sales: [
+      {
+        id: "sale-1",
+        code: "VTA-00001",
+        orderIds: ["ord-1"],
+        total: 279.56,
+        subtotal: 241,
+        tax: 38.56,
+        cost: 90.5,
+        paymentMethod: "mixed",
+        payments: [
+          { method: "cash", amount: 100, label: "Efectivo" },
+          { method: "card", amount: 179.56 },
+        ],
+        createdAt: saleAt,
+        employeeId: "emp-cashier",
+      },
+    ],
+    shifts: [
+      {
+        id: "shift-1",
+        code: "TUR-00001",
+        openedBy: "emp-cashier",
+        openedAt: initialAt,
+        openingFloat: 500,
+        status: "closed",
+        closedAt: "2026-12-18T12:00:00.000Z",
+        countedCash: 628,
+        difference: -2,
+      },
+    ],
+    cashMovements: [
+      {
+        id: "cash-1",
+        shiftId: "shift-1",
+        type: "in",
+        amount: 50,
+        reason: "Fondo extra",
+        createdAt: "2026-12-18T09:30:00.000Z",
+        employeeId: "emp-cashier",
+      },
+      {
+        id: "cash-2",
+        shiftId: "shift-1",
+        type: "out",
+        amount: 20,
+        reason: "Compra hielo",
+        createdAt: "2026-12-18T09:45:00.000Z",
+        employeeId: "emp-cashier",
+      },
+    ],
+    inventoryMovements: [
+      movement("mov-burger-sale", "prd-burger", "Hamburguesa Clásica", -2, 20, saleAt, "sale", "Orden enviada"),
+      movement("mov-burger-init", "prd-burger", "Hamburguesa Clásica", 22, 22, initialAt),
+      movement("mov-pan-sale", "ing-pan", "Pan brioche", -4, 100.5, saleAt, "sale", "Consumo por receta"),
+      movement("mov-pan-init", "ing-pan", "Pan brioche", 104.5, 104.5, initialAt),
+      movement("mov-beef-sale", "ing-beef", "Carne de res", -2, 78, saleAt, "sale", "Consumo por receta"),
+      movement("mov-beef-init", "ing-beef", "Carne de res", 80, 80, initialAt),
+      movement("mov-drink-sale", "prd-drink", "Limonada", -1, 14, deliveryAt, "sale", "Orden enviada"),
+      movement("mov-drink-init", "prd-drink", "Limonada", 15, 15, initialAt),
+    ],
+    attendance: [
+      {
+        id: "att-1",
+        employeeId: "emp-cashier",
+        employeeName: "Cajera Uno",
+        checkIn: initialAt,
+        checkOut: "2026-12-18T12:00:00.000Z",
+      },
+    ],
+    audit: [
+      {
+        id: "aud-1",
+        createdAt: initialAt,
+        actor: "Cajera Uno",
+        event: "ACCESO",
+        detail: "Inicio de sesión por PIN",
+      },
+    ],
+    counters: { order: 2, delivery: 1, sale: 1, shift: 1 },
+  };
+}
+
+function createLegacyDatabase(payload: unknown): {
+  directory: string;
+  dbPath: string;
+  client: PosDbClient;
+  rawPayload: string;
+} {
+  const directory = createTempDirectory();
+  const dbPath = join(directory, "pos.db");
+  const client = openDatabase(dbPath);
+  clients.push(client);
+  client.connection.exec(
+    "CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)",
+  );
+  const rawPayload = typeof payload === "string" ? payload : JSON.stringify(payload);
+  client.connection
+    .prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?)")
+    .run(rawPayload, "2026-12-18T12:00:00.000Z");
+  return { directory, dbPath, client, rawPayload };
+}
+
+function numberValue(row: unknown, key: string): number {
+  return Number((row as Record<string, unknown>)[key]);
+}
+
+afterEach(() => {
+  for (const store of stores.splice(0)) store.close();
+  for (const client of clients.splice(0)) client.close();
+  for (const directory of directories.splice(0)) {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+describe("Migración automática v1→v2 (F2-02)", () => {
+  it("migra un blob realista, verifica ventas/stock/contadores y deja respaldo y cuarentena", () => {
+    const blob = realisticLegacyBlob();
+    const { directory, client, rawPayload } = createLegacyDatabase(blob);
+
+    const result = migrateV1ToV2(client);
+
+    expect(result.status).toBe("migrated");
+    expect(result.completedAt).toBeTruthy();
+    expect(result.backupPath && existsSync(result.backupPath)).toBe(true);
+    expect(result.quarantinePath && existsSync(result.quarantinePath)).toBe(true);
+    expect(readFileSync(result.quarantinePath!, "utf8")).toBe(rawPayload);
+
+    const backups = readdirSync(join(directory, "backups"));
+    const preMigrationBackup = backups.find(
+      file => file.startsWith("pre-migration-") && file.endsWith(".db"),
+    );
+    expect(preMigrationBackup).toBeTruthy();
+    const backupDatabase = new DatabaseSync(join(directory, "backups", preMigrationBackup!));
+    const backupRow = backupDatabase
+      .prepare("SELECT payload FROM pos_state WHERE id = 1")
+      .get() as { payload: string };
+    backupDatabase.close();
+    expect(backupRow.payload).toBe(rawPayload);
+
+    const db = client.connection;
+    const setting = (key: string) =>
+      (db.prepare("SELECT value FROM settings WHERE key = ?").get(key) as { value: string }).value;
+    expect(JSON.parse(setting("business.name"))).toBe("La Recaída Bar");
+    expect(JSON.parse(setting("tax.iva_rate"))).toBe(16);
+    expect(JSON.parse(setting("network.host_ip"))).toBe("192.168.1.20");
+    expect(JSON.parse(setting("onboarding.completed_at"))).toBe(result.completedAt);
+    expect(JSON.parse(setting("migration.v2_completed_at"))).toBe(result.completedAt);
+
+    const activeProfile = db
+      .prepare("SELECT id FROM business_profile WHERE active = 1")
+      .get() as { id: string };
+    expect(activeProfile.id).toBe("cafeteria");
+    const tablesFlag = db
+      .prepare("SELECT enabled, is_override FROM feature_flags WHERE key = 'tables.enabled' AND profile_id = 'cafeteria'")
+      .get() as { enabled: number; is_override: number };
+    expect(tablesFlag).toEqual({ enabled: 1, is_override: 0 });
+
+    const deliveryZone = db
+      .prepare("SELECT name, fee_cents FROM delivery_zones WHERE id = 'dz-general'")
+      .get() as { name: string; fee_cents: number };
+    expect(deliveryZone).toEqual({ name: "General", fee_cents: 2000 });
+
+    const employees = db
+      .prepare("SELECT id, pin_hash, rate_cents_per_hour, active FROM employees ORDER BY id")
+      .all() as Array<{ id: string; pin_hash: string; rate_cents_per_hour: number; active: number }>;
+    expect(employees).toEqual([
+      { id: "emp-admin", pin_hash: "scrypt2:admin:salt-hash", rate_cents_per_hour: 0, active: 1 },
+      { id: "emp-cashier", pin_hash: "scrypt2:cashier:salt-hash", rate_cents_per_hour: 0, active: 1 },
+      { id: "emp-courier", pin_hash: "scrypt2:courier:salt-hash", rate_cents_per_hour: 0, active: 1 },
+    ]);
+
+    const categories = db
+      .prepare("SELECT name, station FROM categories ORDER BY name")
+      .all() as Array<{ name: string; station: string }>;
+    expect(categories).toEqual([
+      { name: "Bebidas", station: "bar" },
+      { name: "Insumos", station: "kitchen" },
+      { name: "Platos fuertes", station: "kitchen" },
+      { name: "Postres", station: "kitchen" },
+    ]);
+
+    const burger = db
+      .prepare("SELECT sellable, ingredient, track_stock, price_cents, cost_cents, station_override FROM products WHERE id = 'prd-burger'")
+      .get() as Record<string, number | null>;
+    expect(burger).toEqual({
+      sellable: 1,
+      ingredient: 0,
+      track_stock: 1,
+      price_cents: 12050,
+      cost_cents: 4525,
+      station_override: null,
+    });
+    const pan = db
+      .prepare("SELECT sellable, ingredient, price_cents, cost_cents FROM products WHERE id = 'ing-pan'")
+      .get() as Record<string, number>;
+    expect(pan).toEqual({ sellable: 0, ingredient: 1, price_cents: 0, cost_cents: 1200 });
+
+    const recipeRows = db
+      .prepare("SELECT product_id, ingredient_id, qty FROM recipes ORDER BY ingredient_id")
+      .all() as Array<{ product_id: string; ingredient_id: string; qty: number }>;
+    expect(recipeRows).toEqual([
+      { product_id: "prd-burger", ingredient_id: "ing-beef", qty: 1 },
+      { product_id: "prd-burger", ingredient_id: "ing-pan", qty: 2 },
+    ]);
+
+    const zones = db.prepare("SELECT name FROM zones ORDER BY name").all() as Array<{ name: string }>;
+    expect(zones.map(zone => zone.name)).toEqual(["Barra", "Salón"]);
+    const tables = db
+      .prepare("SELECT number, name FROM tables ORDER BY number, name")
+      .all() as Array<{ number: string; name: string }>;
+    expect(tables).toHaveLength(3);
+    expect(tables.map(table => table.number).sort()).toEqual(["1", "1", "2"]);
+
+    const orderCount = db.prepare("SELECT COUNT(*) AS count FROM orders").get() as { count: number };
+    expect(numberValue(orderCount, "count")).toBe(blob.orders.length);
+    const orderRows = db
+      .prepare("SELECT id, status_seq, sale_id, created_by FROM orders ORDER BY id")
+      .all() as Array<{ id: string; status_seq: number; sale_id: string | null; created_by: string }>;
+    expect(orderRows).toEqual([
+      { id: "ord-1", status_seq: 0, sale_id: "sale-1", created_by: "emp-cashier" },
+      { id: "ord-delivery", status_seq: 0, sale_id: null, created_by: "emp-cashier" },
+    ]);
+    const itemRows = db
+      .prepare("SELECT product_id, qty, unit_price_cents, unit_cost_cents, tax_rate_pct, station FROM order_items ORDER BY product_id")
+      .all() as Array<Record<string, unknown>>;
+    expect(itemRows).toEqual([
+      {
+        product_id: "prd-burger",
+        qty: 2,
+        unit_price_cents: 12050,
+        unit_cost_cents: 4525,
+        tax_rate_pct: 16,
+        station: "kitchen",
+      },
+      {
+        product_id: "prd-drink",
+        qty: 1,
+        unit_price_cents: 3500,
+        unit_cost_cents: 1000,
+        tax_rate_pct: 16,
+        station: "bar",
+      },
+    ]);
+
+    const salesSum = db
+      .prepare("SELECT COALESCE(SUM(total_cents), 0) AS total FROM sales")
+      .get() as { total: number };
+    const expectedSalesCents = blob.sales.reduce(
+      (sum, sale) => sum + Math.round(sale.total * 100),
+      0,
+    );
+    expect(numberValue(salesSum, "total")).toBe(expectedSalesCents);
+    expect(expectedSalesCents).toBe(27956);
+    const sale = db
+      .prepare("SELECT shift_id, subtotal_cents, tax_cents, total_cents, cost_cents FROM sales WHERE id = 'sale-1'")
+      .get() as Record<string, unknown>;
+    expect(sale).toEqual({
+      shift_id: "shift-1",
+      subtotal_cents: 24100,
+      tax_cents: 3856,
+      total_cents: 27956,
+      cost_cents: 9050,
+    });
+    const payments = db
+      .prepare("SELECT method, amount_cents, label FROM sale_payments WHERE sale_id = 'sale-1' ORDER BY method DESC")
+      .all() as Array<Record<string, unknown>>;
+    expect(payments).toEqual([
+      { method: "cash", amount_cents: 10000, label: "Efectivo" },
+      { method: "card", amount_cents: 17956, label: null },
+    ]);
+
+    const delivery = db
+      .prepare("SELECT fee_cents, courier_id, updated_at FROM deliveries WHERE id = 'del-1'")
+      .get() as Record<string, unknown>;
+    expect(delivery).toEqual({
+      fee_cents: 2000,
+      courier_id: "emp-courier",
+      updated_at: "2026-12-18T11:00:00.000Z",
+    });
+
+    const shift = db
+      .prepare("SELECT opening_float_cents, counted_cash_cents, expected_cash_cents, difference_cents FROM shifts WHERE id = 'shift-1'")
+      .get() as Record<string, unknown>;
+    expect(shift).toEqual({
+      opening_float_cents: 50000,
+      counted_cash_cents: 62800,
+      expected_cash_cents: 63000,
+      difference_cents: -200,
+    });
+    const cashMovements = db
+      .prepare("SELECT type, amount_cents FROM cash_movements ORDER BY id")
+      .all() as Array<{ type: string; amount_cents: number }>;
+    expect(cashMovements).toEqual([
+      { type: "in", amount_cents: 5000 },
+      { type: "out", amount_cents: 2000 },
+    ]);
+
+    const stockRows = db
+      .prepare("SELECT product_id, stock FROM v_product_stock")
+      .all() as Array<{ product_id: string; stock: number }>;
+    const stockByProduct = new Map(stockRows.map(row => [row.product_id, Number(row.stock)]));
+    for (const legacyProduct of blob.products) {
+      expect(stockByProduct.get(legacyProduct.id)).toBeCloseTo(legacyProduct.stock, 6);
+    }
+    const pastelInitial = db
+      .prepare("SELECT type, qty, resulting_stock, reason FROM inventory_movements WHERE product_id = 'prd-pastel'")
+      .get() as Record<string, unknown>;
+    expect(pastelInitial).toEqual({
+      type: "in",
+      qty: 7,
+      resulting_stock: 7,
+      reason: "Stock inicial",
+    });
+
+    const sequences = db
+      .prepare("SELECT name, value FROM sequences ORDER BY name")
+      .all() as Array<{ name: string; value: number }>;
+    expect(sequences).toEqual([
+      { name: "delivery", value: 1 },
+      { name: "event", value: 0 },
+      { name: "order", value: 2 },
+      { name: "sale", value: 1 },
+      { name: "shift", value: 1 },
+    ]);
+
+    const migrationAudit = db
+      .prepare("SELECT module, action, actor_id FROM audit_log WHERE module = 'migration'")
+      .all() as Array<Record<string, unknown>>;
+    expect(migrationAudit).toEqual([
+      { module: "migration", action: "migrate_v1_v2", actor_id: "legacy" },
+    ]);
+    const legacyAudit = db
+      .prepare("SELECT actor_id, actor_name, action, detail FROM audit_log WHERE module = 'legacy'")
+      .all() as Array<Record<string, unknown>>;
+    expect(legacyAudit).toEqual([
+      {
+        actor_id: "legacy",
+        actor_name: "Cajera Uno",
+        action: "ACCESO",
+        detail: "Inicio de sesión por PIN",
+      },
+    ]);
+    const attendance = db
+      .prepare("SELECT employee_id, check_out FROM attendance WHERE id = 'att-1'")
+      .get() as Record<string, unknown>;
+    expect(attendance).toEqual({
+      employee_id: "emp-cashier",
+      check_out: "2026-12-18T12:00:00.000Z",
+    });
+  });
+
+  it("es idempotente: la segunda ejecución no hace nada con migration.v2_completed_at", () => {
+    const { client, directory } = createLegacyDatabase(realisticLegacyBlob());
+    const first = migrateV1ToV2(client);
+    expect(first.status).toBe("migrated");
+    const backupFolder = join(directory, "backups");
+    const backupsAfterFirst = readdirSync(backupFolder).filter(file =>
+      file.startsWith("pre-migration-"),
+    );
+    const auditAfterFirst = client.connection
+      .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'migrate_v1_v2'")
+      .get() as { count: number };
+
+    client.connection
+      .prepare(
+        `UPDATE settings SET value = ? WHERE key = 'business.name'`,
+      )
+      .run(JSON.stringify("Nombre posterior"));
+    const categoryCount = client.connection
+      .prepare("SELECT COUNT(*) AS count FROM categories")
+      .get() as { count: number };
+
+    const second = migrateV1ToV2(client);
+
+    expect(second.status).toBe("already_completed");
+    const name = client.connection
+      .prepare("SELECT value FROM settings WHERE key = 'business.name'")
+      .get() as { value: string };
+    expect(JSON.parse(name.value)).toBe("Nombre posterior");
+    expect(
+      readdirSync(backupFolder).filter(file => file.startsWith("pre-migration-")),
+    ).toEqual(backupsAfterFirst);
+    expect(
+      client.connection.prepare("SELECT COUNT(*) AS count FROM categories").get(),
+    ).toEqual(categoryCount);
+    expect(
+      client.connection
+        .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'migrate_v1_v2'")
+        .get(),
+    ).toEqual(auditAfterFirst);
+  });
+
+  it("revierte la transacción, restaura el respaldo y detiene con MIGRATION_FAILED si falla la verificación", () => {
+    const blob = realisticLegacyBlob();
+    blob.products[0]!.stock = 999;
+    const { directory, dbPath, client } = createLegacyDatabase(blob);
+
+    let caught: unknown;
+    try {
+      migrateV1ToV2(client);
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(MigrationError);
+    expect((caught as MigrationError).code).toBe(MIGRATION_ERROR_CODE);
+    expect((caught as Error).message).toContain("MIGRATION_FAILED");
+    expect((caught as Error).message).toContain("stock");
+
+    const backups = readdirSync(join(directory, "backups")).filter(file =>
+      file.startsWith("pre-migration-"),
+    );
+    expect(backups).toHaveLength(1);
+    const backupPath = join(directory, "backups", backups[0]!);
+    expect(existsSync(backupPath)).toBe(true);
+
+    const restored = openDatabase(dbPath);
+    clients.push(restored);
+    const productCount = restored.connection
+      .prepare("SELECT COUNT(*) AS count FROM products")
+      .get() as { count: number };
+    expect(numberValue(productCount, "count")).toBe(0);
+    const saved = restored.connection
+      .prepare("SELECT payload FROM pos_state WHERE id = 1")
+      .get() as { payload: string };
+    expect(JSON.parse(saved.payload)).toEqual(blob);
+    const completed = restored.connection
+      .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+      .get();
+    expect(completed).toBeUndefined();
+  });
+
+  it("manda un estado corrupto a cuarentena sin marcar la migración como completada", () => {
+    const corruptPayload = "{ esto no es json válido";
+    const { client, directory } = createLegacyDatabase(corruptPayload);
+
+    const result = migrateV1ToV2(client);
+
+    expect(result.status).toBe("corrupt");
+    expect(result.quarantinePath && existsSync(result.quarantinePath)).toBe(true);
+    expect(readFileSync(result.quarantinePath!, "utf8")).toBe(corruptPayload);
+    const quarantined = readdirSync(join(directory, "backups")).filter(
+      file => file.startsWith("pos_state-v1-") && file.endsWith(".json"),
+    );
+    expect(quarantined).toHaveLength(1);
+    const completed = client.connection
+      .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+      .get();
+    expect(completed).toBeUndefined();
+  });
+
+  it("se dispara automáticamente al arrancar LocalPosStore con un blob legado", () => {
+    const directory = createTempDirectory("uastasi-v2-startup-");
+    const dbPath = join(directory, "pos.db");
+    const preparer = new DatabaseSync(dbPath);
+    const rawPayload = JSON.stringify(realisticLegacyBlob());
+    preparer.exec(
+      "CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)",
+    );
+    preparer
+      .prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?)")
+      .run(rawPayload, "2026-12-18T12:00:00.000Z");
+    preparer.close();
+
+    const store = new LocalPosStore(dbPath);
+    stores.push(store);
+    store.initialize();
+
+    const db = store.getDatabaseClient().connection;
+    const businessName = db
+      .prepare("SELECT value FROM settings WHERE key = 'business.name'")
+      .get() as { value: string };
+    expect(JSON.parse(businessName.value)).toBe("La Recaída Bar");
+    const productCount = db.prepare("SELECT COUNT(*) AS count FROM products").get() as {
+      count: number;
+    };
+    expect(numberValue(productCount, "count")).toBe(5);
+    const completed = db
+      .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+      .get() as { value: string };
+    expect(JSON.parse(completed.value)).toBeTruthy();
+  });
+});
