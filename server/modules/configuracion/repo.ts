@@ -10,12 +10,17 @@ import {
   CONFIGURACION_DDL,
   type BusinessProfileRow,
   type FeatureFlagDbRow,
+  type PrinterRouteRow,
+  type PrinterRow,
   type SettingRow,
 } from "./schema";
 
 const SETTING_COLUMNS = "key, value, category, updated_by, updated_at";
 const PROFILE_COLUMNS = "id, name, active, activated_at, updated_by, updated_at";
 const FLAG_COLUMNS = "key, profile_id, enabled, is_override, updated_by, updated_at";
+const PRINTER_COLUMNS =
+  "id, name, ip, port, station, paper_width_mm, codepage, supports_dle_eot, is_default_fallback, active, last_seen_at, updated_by, updated_at";
+const ROUTE_COLUMNS = "id, station, category_id, printer_id, priority, updated_by, updated_at";
 
 export class ConfiguracionRepo {
   constructor(private readonly db: SqliteDb) {}
@@ -109,6 +114,130 @@ export class ConfiguracionRepo {
     return this.db
       .prepare(`SELECT ${FLAG_COLUMNS} FROM feature_flags WHERE key = ? AND profile_id = ?`)
       .get(key, profileId) as FeatureFlagDbRow | undefined;
+  }
+
+  listPrinters(options: { activeOnly?: boolean } = {}): PrinterRow[] {
+    const where = options.activeOnly ? " WHERE active = 1" : "";
+    return this.db
+      .prepare(`SELECT ${PRINTER_COLUMNS} FROM printers${where} ORDER BY name, id`)
+      .all() as PrinterRow[];
+  }
+
+  getPrinter(id: string): PrinterRow | undefined {
+    return this.db
+      .prepare(`SELECT ${PRINTER_COLUMNS} FROM printers WHERE id = ?`)
+      .get(id) as PrinterRow | undefined;
+  }
+
+  insertPrinter(row: PrinterRow): void {
+    this.db
+      .prepare(`INSERT INTO printers (${PRINTER_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        row.id,
+        row.name,
+        row.ip,
+        row.port,
+        row.station,
+        row.paper_width_mm,
+        row.codepage,
+        row.supports_dle_eot,
+        row.is_default_fallback,
+        row.active,
+        row.last_seen_at,
+        row.updated_by,
+        row.updated_at,
+      );
+  }
+
+  updatePrinter(row: PrinterRow): void {
+    this.db
+      .prepare(
+        `UPDATE printers SET
+           name = ?, ip = ?, port = ?, station = ?, paper_width_mm = ?, codepage = ?,
+           supports_dle_eot = ?, is_default_fallback = ?, active = ?, last_seen_at = ?,
+           updated_by = ?, updated_at = ?
+         WHERE id = ?`,
+      )
+      .run(
+        row.name,
+        row.ip,
+        row.port,
+        row.station,
+        row.paper_width_mm,
+        row.codepage,
+        row.supports_dle_eot,
+        row.is_default_fallback,
+        row.active,
+        row.last_seen_at,
+        row.updated_by,
+        row.updated_at,
+        row.id,
+      );
+  }
+
+  clearDefaultFallback(exceptId: string, updatedBy: string, updatedAt: string): void {
+    this.db
+      .prepare(
+        "UPDATE printers SET is_default_fallback = 0, updated_by = ?, updated_at = ? WHERE is_default_fallback = 1 AND id <> ?",
+      )
+      .run(updatedBy, updatedAt, exceptId);
+  }
+
+  touchPrinter(id: string, lastSeenAt: string): void {
+    this.db.prepare("UPDATE printers SET last_seen_at = ? WHERE id = ?").run(lastSeenAt, id);
+  }
+
+  listPrinterRoutes(): PrinterRouteRow[] {
+    return this.db
+      .prepare(`SELECT ${ROUTE_COLUMNS} FROM printer_routes ORDER BY station, priority, id`)
+      .all() as PrinterRouteRow[];
+  }
+
+  getPrinterRoute(id: string): PrinterRouteRow | undefined {
+    return this.db
+      .prepare(`SELECT ${ROUTE_COLUMNS} FROM printer_routes WHERE id = ?`)
+      .get(id) as PrinterRouteRow | undefined;
+  }
+
+  insertPrinterRoute(row: PrinterRouteRow): void {
+    this.db
+      .prepare(`INSERT INTO printer_routes (${ROUTE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(
+        row.id,
+        row.station,
+        row.category_id,
+        row.printer_id,
+        row.priority,
+        row.updated_by,
+        row.updated_at,
+      );
+  }
+
+  updatePrinterRoute(row: PrinterRouteRow): void {
+    this.db
+      .prepare(
+        "UPDATE printer_routes SET station = ?, category_id = ?, printer_id = ?, priority = ?, updated_by = ?, updated_at = ? WHERE id = ?",
+      )
+      .run(
+        row.station,
+        row.category_id,
+        row.printer_id,
+        row.priority,
+        row.updated_by,
+        row.updated_at,
+        row.id,
+      );
+  }
+
+  deletePrinterRoute(id: string): void {
+    this.db.prepare("DELETE FROM printer_routes WHERE id = ?").run(id);
+  }
+
+  countRoutesForPrinter(printerId: string): number {
+    const row = this.db
+      .prepare("SELECT COUNT(*) AS count FROM printer_routes WHERE printer_id = ?")
+      .get(printerId) as { count: number };
+    return row.count;
   }
 
   upsertFeatureFlag(row: FeatureFlagDbRow): void {

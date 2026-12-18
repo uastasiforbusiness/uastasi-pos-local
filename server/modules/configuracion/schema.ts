@@ -2,9 +2,8 @@
  * Esquema propiedad del módulo Configuración (RT-11).
  *
  * Tablas escritas por este módulo según docs/reglas.md §4.2 y DDL normativo de
- * docs/esquema-v2.md §1.1: `settings`, `business_profile` y `feature_flags`.
- * Las tablas `printers` y `printer_routes` también le pertenecen; su DDL llega
- * con el módulo de Impresión (F1).
+ * docs/esquema-v2.md §1.1 y §1.9: `settings`, `business_profile`,
+ * `feature_flags`, `printers` y `printer_routes`.
  */
 
 export const MODULE_TABLES = [
@@ -63,7 +62,49 @@ export const FEATURE_FLAGS_INDEXES = [
   `CREATE INDEX IF NOT EXISTS idx_feature_flags_profile ON feature_flags(profile_id)`,
 ] as const;
 
-/** DDL del módulo en orden de dependencias (business_profile antes de feature_flags). */
+export const PRINTERS_TABLE = "printers";
+
+/** DDL normativo de `printers` (docs/esquema-v2.md §1.9). */
+export const PRINTERS_DDL = `
+CREATE TABLE IF NOT EXISTS printers (
+  id                    TEXT PRIMARY KEY,
+  name                  TEXT NOT NULL,
+  ip                    TEXT NOT NULL,
+  port                  INTEGER NOT NULL DEFAULT 9100,
+  station               TEXT NOT NULL CHECK (station IN ('kitchen', 'bar', 'cashier', 'expo')),
+  paper_width_mm        INTEGER NOT NULL DEFAULT 80,
+  codepage              TEXT NOT NULL DEFAULT 'PC858' CHECK (codepage IN ('PC858', 'CP850', 'WPC1252')),
+  supports_dle_eot      INTEGER NOT NULL DEFAULT 1 CHECK (supports_dle_eot IN (0, 1)),
+  is_default_fallback   INTEGER NOT NULL DEFAULT 0 CHECK (is_default_fallback IN (0, 1)),
+  active                INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+  last_seen_at          TEXT,
+  updated_by            TEXT NOT NULL,
+  updated_at            TEXT NOT NULL
+)`;
+
+export const PRINTERS_INDEXES = [
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_printers_default_fallback ON printers(is_default_fallback) WHERE is_default_fallback = 1`,
+] as const;
+
+export const PRINTER_ROUTES_TABLE = "printer_routes";
+
+/** DDL normativo de `printer_routes` (docs/esquema-v2.md §1.9). */
+export const PRINTER_ROUTES_DDL = `
+CREATE TABLE IF NOT EXISTS printer_routes (
+  id            TEXT PRIMARY KEY,
+  station       TEXT NOT NULL CHECK (station IN ('kitchen', 'bar', 'cashier', 'expo')),
+  category_id   TEXT REFERENCES categories(id),
+  printer_id    TEXT NOT NULL REFERENCES printers(id),
+  priority      INTEGER NOT NULL DEFAULT 0 CHECK (priority >= 0),
+  updated_by    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL
+)`;
+
+export const PRINTER_ROUTES_INDEXES = [
+  `CREATE UNIQUE INDEX IF NOT EXISTS uq_printer_routes ON printer_routes(station, IFNULL(category_id, '*'), priority)`,
+] as const;
+
+/** DDL del módulo en orden de dependencias (printers antes de printer_routes). */
 export const CONFIGURACION_DDL = [
   BUSINESS_PROFILE_DDL,
   ...BUSINESS_PROFILE_INDEXES,
@@ -71,6 +112,10 @@ export const CONFIGURACION_DDL = [
   ...SETTINGS_INDEXES,
   FEATURE_FLAGS_DDL,
   ...FEATURE_FLAGS_INDEXES,
+  PRINTERS_DDL,
+  ...PRINTERS_INDEXES,
+  PRINTER_ROUTES_DDL,
+  ...PRINTER_ROUTES_INDEXES,
 ] as const;
 
 /** Fila cruda de `settings` (docs/esquema-v2.md §1.1). */
@@ -98,6 +143,34 @@ export type FeatureFlagDbRow = {
   profile_id: string;
   enabled: number;
   is_override: number;
+  updated_by: string;
+  updated_at: string;
+};
+
+/** Fila cruda de `printers` (docs/esquema-v2.md §1.9). */
+export type PrinterRow = {
+  id: string;
+  name: string;
+  ip: string;
+  port: number;
+  station: string;
+  paper_width_mm: number;
+  codepage: string;
+  supports_dle_eot: number;
+  is_default_fallback: number;
+  active: number;
+  last_seen_at: string | null;
+  updated_by: string;
+  updated_at: string;
+};
+
+/** Fila cruda de `printer_routes`. */
+export type PrinterRouteRow = {
+  id: string;
+  station: string;
+  category_id: string | null;
+  printer_id: string;
+  priority: number;
   updated_by: string;
   updated_at: string;
 };

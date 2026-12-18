@@ -7,6 +7,7 @@
  * `ESP-CFG-08`, `ESP-CFG-101`, `ESP-CFG-102`).
  */
 
+import { randomUUID } from "node:crypto";
 import type { PosDbClient, PosTransaction } from "../../db/client";
 import type { SqliteDb } from "../../db/sqlite";
 import {
@@ -32,7 +33,7 @@ import {
 } from "../../../shared/settings";
 import { createAuditService } from "../auditoria/service";
 import { ConfiguracionRepo } from "./repo";
-import type { BusinessProfileRow } from "./schema";
+import type { BusinessProfileRow, PrinterRouteRow, PrinterRow } from "./schema";
 
 export const DEFAULT_ACTIVE_PROFILE: BusinessProfile = "restaurante";
 
@@ -48,7 +49,9 @@ export type ConfigErrorCode =
   | "NOT_FOUND"
   | "CONFLICT"
   | "PENDING_ORDERS_EXIST"
-  | "STATION_IN_USE";
+  | "STATION_IN_USE"
+  | "PRINTER_IN_USE"
+  | "MISSING_PRINTER";
 
 export class ConfiguracionError extends Error {
   constructor(
@@ -485,5 +488,460 @@ export function setFeatureFlag(
   });
 
   return { key, profileId, enabled: input.enabled, isOverride };
+}
+
+// --- Impresoras y rutas (F1-01, docs/esquema-v2.md §1.9) --------------------
+
+export const PRINTER_STATIONS = ["kitchen", "bar", "cashier", "expo"] as const;
+export type PrinterStation = (typeof PRINTER_STATIONS)[number];
+
+export const PRINTER_CODEPAGES = ["PC858", "CP850", "WPC1252"] as const;
+export type PrinterCodepage = (typeof PRINTER_CODEPAGES)[number];
+
+export const PRINTER_PAPER_WIDTHS = [58, 80] as const;
+
+export type PrinterEntry = {
+  id: string;
+  name: string;
+  ip: string;
+  port: number;
+  station: PrinterStation;
+  paperWidthMm: number;
+  codepage: PrinterCodepage;
+  supportsDleEot: boolean;
+  isDefaultFallback: boolean;
+  active: boolean;
+  lastSeenAt: string | null;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+export type PrinterRouteEntry = {
+  id: string;
+  station: PrinterStation;
+  categoryId: string | null;
+  printerId: string;
+  priority: number;
+  updatedBy: string;
+  updatedAt: string;
+};
+
+export type ResolvedPrinterRoute = {
+  printerId: string;
+  station: PrinterStation;
+  priority: number;
+  source: "category" | "station" | "default_fallback";
+};
+
+function toPrinterEntry(row: PrinterRow): PrinterEntry {
+  return {
+    id: row.id,
+    name: row.name,
+    ip: row.ip,
+    port: row.port,
+    station: row.station as PrinterStation,
+    paperWidthMm: row.paper_width_mm,
+    codepage: row.codepage as PrinterCodepage,
+    supportsDleEot: row.supports_dle_eot === 1,
+    isDefaultFallback: row.is_default_fallback === 1,
+    active: row.active === 1,
+    lastSeenAt: row.last_seen_at,
+    updatedBy: row.updated_by,
+    updatedAt: row.updated_at,
+  };
+}
+
+function toRouteEntry(row: PrinterRouteRow): PrinterRouteEntry {
+  return {
+    id: row.id,
+    station: row.station as PrinterStation,
+    categoryId: row.category_id,
+    printerId: row.printer_id,
+    priority: row.priority,
+    updatedBy: row.updated_by,
+    updatedAt: row.updated_at,
+  };
+}
+
+function parseStation(value: string): PrinterStation {
+  const station = PRINTER_STATIONS.find(candidate => candidate === value);
+  if (!station) {
+    throw new ConfiguracionError("INVALID_INPUT", `Estación de impresora desconocida: ${value}`);
+  }
+  return station;
+}
+
+function parseCodepage(value: string): PrinterCodepage {
+  const codepage = PRINTER_CODEPAGES.find(candidate => candidate === value);
+  if (!codepage) {
+    throw new ConfiguracionError("INVALID_INPUT", `Codepage desconocido: ${value}`);
+  }
+  return codepage;
+}
+
+function parsePort(value: number): number {
+  if (!Number.isInteger(value) || value < 1 || value > 65535) {
+    throw new ConfiguracionError("INVALID_INPUT", `Puerto inválido: ${value}`);
+  }
+  return value;
+}
+
+function parsePaperWidth(value: number): number {
+  if (!PRINTER_PAPER_WIDTHS.includes(value as (typeof PRINTER_PAPER_WIDTHS)[number])) {
+    throw new ConfiguracionError("INVALID_INPUT", `Ancho de papel no soportado: ${value} mm`);
+  }
+  return value;
+}
+
+function parseName(value: string): string {
+  const name = value?.trim();
+  if (!name || name.length > 60) {
+    throw new ConfiguracionError("INVALID_INPUT", "El nombre de la impresora es obligatorio (máx. 60).");
+  }
+  return name;
+}
+
+function parseIp(value: string): string {
+  const ip = value?.trim();
+  if (!ip || ip.length > 64 || /\s/.test(ip)) {
+    throw new ConfiguracionError("INVALID_INPUT", `IP inválida: ${String(value)}`);
+  }
+  return ip;
+}
+
+export function listPrinters(db: SqliteDb, options: { activeOnly?: boolean } = {}): PrinterEntry[] {
+  return new ConfiguracionRepo(db).listPrinters(options).map(toPrinterEntry);
+}
+
+export function getPrinter(db: SqliteDb, printerId: string): PrinterEntry | null {
+  const row = new ConfiguracionRepo(db).getPrinter(printerId);
+  return row ? toPrinterEntry(row) : null;
+}
+
+export type CreatePrinterInput = MutationContext & {
+  id?: string;
+  name: string;
+  /** Dirección de red de la impresora (columna `printers.ip`). */
+  ipAddress: string;
+  port?: number;
+  station: PrinterStation | string;
+  paperWidthMm?: number;
+  codepage: PrinterCodepage | string;
+  supportsDleEot?: boolean;
+  isDefaultFallback?: boolean;
+  active?: boolean;
+};
+
+/** Crea una impresora; si se marca como fallback global desmarca la anterior (`uq_printers_default_fallback`). */
+export function createPrinter(tx: PosTransaction, input: CreatePrinterInput): PrinterEntry {
+  const repo = new ConfiguracionRepo(tx.connection);
+  const id = input.id?.trim() || randomUUID();
+  if (repo.getPrinter(id)) {
+    throw new ConfiguracionError("CONFLICT", `Ya existe la impresora ${id}.`);
+  }
+
+  const updatedAt = updatedAtOf(input);
+  const isDefaultFallback = input.isDefaultFallback === true;
+  if (isDefaultFallback) repo.clearDefaultFallback(id, input.actorId, updatedAt);
+
+  repo.insertPrinter({
+    id,
+    name: parseName(input.name),
+    ip: parseIp(input.ipAddress),
+    port: parsePort(input.port ?? 9100),
+    station: parseStation(input.station),
+    paper_width_mm: parsePaperWidth(input.paperWidthMm ?? 80),
+    codepage: parseCodepage(input.codepage),
+    supports_dle_eot: input.supportsDleEot === false ? 0 : 1,
+    is_default_fallback: isDefaultFallback ? 1 : 0,
+    active: input.active === false ? 0 : 1,
+    last_seen_at: null,
+    updated_by: input.actorId,
+    updated_at: updatedAt,
+  });
+
+  const created = toPrinterEntry(repo.getPrinter(id)!);
+  auditFor(tx, input).record({
+    module: "settings",
+    entity: "printers",
+    entityId: id,
+    action: "create",
+    previousValue: null,
+    newValue: created,
+    commandId: input.commandId,
+  });
+  return created;
+}
+
+export type UpdatePrinterInput = MutationContext & {
+  printerId: string;
+  name?: string;
+  ipAddress?: string;
+  port?: number;
+  station?: PrinterStation | string;
+  paperWidthMm?: number;
+  codepage?: PrinterCodepage | string;
+  supportsDleEot?: boolean;
+  isDefaultFallback?: boolean;
+  active?: boolean;
+};
+
+/**
+ * Actualiza una impresora. Desactivar una con rutas activas se rechaza con
+ * `PRINTER_IN_USE` (`ESP-CFG-65`); marcar `is_default_fallback` desmarca la
+ * anterior en la misma transacción.
+ */
+export function updatePrinter(tx: PosTransaction, input: UpdatePrinterInput): PrinterEntry {
+  const repo = new ConfiguracionRepo(tx.connection);
+  const previous = repo.getPrinter(input.printerId);
+  if (!previous) {
+    throw new ConfiguracionError("NOT_FOUND", `No existe la impresora ${input.printerId}.`);
+  }
+
+  const active = input.active === undefined ? previous.active === 1 : input.active;
+  if (previous.active === 1 && !active) {
+    const routes = repo.countRoutesForPrinter(input.printerId);
+    if (routes > 0) {
+      throw new ConfiguracionError(
+        "PRINTER_IN_USE",
+        `La impresora ${previous.name} tiene ${routes} ruta(s) activa(s); reasígnalas antes de desactivarla (ESP-CFG-65).`,
+      );
+    }
+  }
+
+  const updatedAt = updatedAtOf(input);
+  const isDefaultFallback =
+    input.isDefaultFallback === undefined
+      ? previous.is_default_fallback === 1
+      : input.isDefaultFallback;
+  if (isDefaultFallback && previous.is_default_fallback !== 1) {
+    repo.clearDefaultFallback(input.printerId, input.actorId, updatedAt);
+  }
+
+  repo.updatePrinter({
+    ...previous,
+    name: input.name === undefined ? previous.name : parseName(input.name),
+    ip: input.ipAddress === undefined ? previous.ip : parseIp(input.ipAddress),
+    port: input.port === undefined ? previous.port : parsePort(input.port),
+    station: input.station === undefined ? previous.station : parseStation(input.station),
+    paper_width_mm:
+      input.paperWidthMm === undefined
+        ? previous.paper_width_mm
+        : parsePaperWidth(input.paperWidthMm),
+    codepage: input.codepage === undefined ? previous.codepage : parseCodepage(input.codepage),
+    supports_dle_eot:
+      input.supportsDleEot === undefined
+        ? previous.supports_dle_eot
+        : input.supportsDleEot
+          ? 1
+          : 0,
+    is_default_fallback: isDefaultFallback ? 1 : 0,
+    active: active ? 1 : 0,
+    updated_by: input.actorId,
+    updated_at: updatedAt,
+  });
+
+  const updated = toPrinterEntry(repo.getPrinter(input.printerId)!);
+  auditFor(tx, input).record({
+    module: "settings",
+    entity: "printers",
+    entityId: input.printerId,
+    action: active ? "update" : "deactivate",
+    previousValue: toPrinterEntry(previous),
+    newValue: updated,
+    commandId: input.commandId,
+  });
+  return updated;
+}
+
+/** Baja lógica de una impresora; bloquea si conserva rutas (`PRINTER_IN_USE`). */
+export function deactivatePrinter(
+  tx: PosTransaction,
+  input: MutationContext & { printerId: string },
+): PrinterEntry {
+  return updatePrinter(tx, { ...input, active: false });
+}
+
+/** Actualiza `last_seen_at` tras un envío TCP exitoso (operativo, sin auditoría). */
+export function touchPrinterLastSeen(db: SqliteDb, printerId: string, atIso: string): void {
+  new ConfiguracionRepo(db).touchPrinter(printerId, atIso);
+}
+
+export function listPrinterRoutes(db: SqliteDb): PrinterRouteEntry[] {
+  return new ConfiguracionRepo(db).listPrinterRoutes().map(toRouteEntry);
+}
+
+export type SetPrinterRouteInput = MutationContext & {
+  id?: string;
+  station: PrinterStation | string;
+  categoryId?: string | null;
+  printerId: string;
+  priority?: number;
+};
+
+/** Crea/actualiza una ruta; la llave única es `(station, category_id, priority)`. */
+export function setPrinterRoute(tx: PosTransaction, input: SetPrinterRouteInput): PrinterRouteEntry {
+  const repo = new ConfiguracionRepo(tx.connection);
+  const station = parseStation(input.station);
+  const priority = input.priority ?? 0;
+  if (!Number.isInteger(priority) || priority < 0) {
+    throw new ConfiguracionError("INVALID_INPUT", `Prioridad inválida: ${priority}`);
+  }
+  const categoryId = input.categoryId?.trim() || null;
+  const printer = repo.getPrinter(input.printerId);
+  if (!printer) {
+    throw new ConfiguracionError("NOT_FOUND", `No existe la impresora ${input.printerId}.`);
+  }
+  if (printer.active !== 1) {
+    throw new ConfiguracionError("INVALID_INPUT", `La impresora ${printer.name} está inactiva.`);
+  }
+
+  const id = input.id?.trim() || randomUUID();
+  const previous = input.id ? repo.getPrinterRoute(id) : undefined;
+  if (input.id && !previous) {
+    throw new ConfiguracionError("NOT_FOUND", `No existe la ruta ${id}.`);
+  }
+  const collision = repo
+    .listPrinterRoutes()
+    .find(
+      route =>
+        route.id !== id &&
+        route.station === station &&
+        (route.category_id ?? null) === categoryId &&
+        route.priority === priority,
+    );
+  if (collision) {
+    throw new ConfiguracionError(
+      "CONFLICT",
+      `Ya existe una ruta ${station}/${categoryId ?? "*"}/prioridad ${priority}.`,
+    );
+  }
+
+  const updatedAt = updatedAtOf(input);
+  const row: PrinterRouteRow = {
+    id,
+    station,
+    category_id: categoryId,
+    printer_id: input.printerId,
+    priority,
+    updated_by: input.actorId,
+    updated_at: updatedAt,
+  };
+  if (previous) repo.updatePrinterRoute(row);
+  else repo.insertPrinterRoute(row);
+
+  const saved = toRouteEntry(repo.getPrinterRoute(id)!);
+  auditFor(tx, input).record({
+    module: "settings",
+    entity: "printer_routes",
+    entityId: id,
+    action: previous ? "update" : "create",
+    previousValue: previous ? toRouteEntry(previous) : null,
+    newValue: saved,
+    commandId: input.commandId,
+  });
+  return saved;
+}
+
+export function deletePrinterRoute(
+  tx: PosTransaction,
+  input: MutationContext & { routeId: string },
+): { routeId: string } {
+  const repo = new ConfiguracionRepo(tx.connection);
+  const previous = repo.getPrinterRoute(input.routeId);
+  if (!previous) {
+    throw new ConfiguracionError("NOT_FOUND", `No existe la ruta ${input.routeId}.`);
+  }
+  repo.deletePrinterRoute(input.routeId);
+  auditFor(tx, input).record({
+    module: "settings",
+    entity: "printer_routes",
+    entityId: input.routeId,
+    action: "delete",
+    previousValue: toRouteEntry(previous),
+    newValue: null,
+    commandId: input.commandId,
+  });
+  return { routeId: input.routeId };
+}
+
+export type PrinterResolutionInput = {
+  categoryId?: string | null;
+  /** Estación de la categoría (`RN-CAT-02`). */
+  categoryStation: PrinterStation | string;
+  /** Override del producto; si existe gana sobre la estación de la categoría. */
+  productStationOverride?: PrinterStation | string | null;
+};
+
+/**
+ * Cadena de destinos para un ítem, en orden: rutas de categoría (o de
+ * estación) por `priority ASC` y, al final, el fallback global
+ * `is_default_fallback`. Solo incluye impresoras activas.
+ */
+export function resolvePrinterChain(
+  db: SqliteDb,
+  input: PrinterResolutionInput,
+): ResolvedPrinterRoute[] {
+  const station = parseStation(
+    input.productStationOverride?.trim() || String(input.categoryStation),
+  );
+  const repo = new ConfiguracionRepo(db);
+  const printers = new Map(repo.listPrinters().map(row => [row.id, row]));
+  const isActive = (route: PrinterRouteRow) => printers.get(route.printer_id)?.active === 1;
+
+  const stationRoutes = repo
+    .listPrinterRoutes()
+    .filter(route => route.station === station && isActive(route))
+    .sort((a, b) => a.priority - b.priority);
+  const categoryId = input.categoryId?.trim() || null;
+  const categoryRoutes = categoryId
+    ? stationRoutes.filter(route => route.category_id === categoryId)
+    : [];
+  const source: ResolvedPrinterRoute["source"] =
+    categoryRoutes.length > 0 ? "category" : "station";
+  const chosen = categoryRoutes.length > 0
+    ? categoryRoutes
+    : stationRoutes.filter(route => route.category_id === null);
+
+  const chain: ResolvedPrinterRoute[] = [];
+  const seen = new Set<string>();
+  for (const route of chosen) {
+    if (seen.has(route.printer_id)) continue;
+    seen.add(route.printer_id);
+    chain.push({
+      printerId: route.printer_id,
+      station,
+      priority: route.priority,
+      source,
+    });
+  }
+
+  const fallback = Array.from(printers.values())
+    .filter(row => row.active === 1 && row.is_default_fallback === 1)
+    .sort((a, b) => a.name.localeCompare(b.name))[0];
+  if (fallback && !seen.has(fallback.id)) {
+    chain.push({
+      printerId: fallback.id,
+      station,
+      priority: Number.MAX_SAFE_INTEGER,
+      source: "default_fallback",
+    });
+  }
+  return chain;
+}
+
+/** Ruta primaria; sin ruta ni fallback lanza `MISSING_PRINTER`. */
+export function resolvePrinterRoute(
+  db: SqliteDb,
+  input: PrinterResolutionInput,
+): ResolvedPrinterRoute {
+  const chain = resolvePrinterChain(db, input);
+  if (chain.length === 0) {
+    throw new ConfiguracionError(
+      "MISSING_PRINTER",
+      `No hay impresora activa para la estación ${input.productStationOverride ?? input.categoryStation}.`,
+    );
+  }
+  return chain[0];
 }
 

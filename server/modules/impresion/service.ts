@@ -6,13 +6,28 @@
  * entregue. No decide ruteo ni calcula dinero.
  */
 
+import type { SqliteDb } from "../../db/sqlite";
+import {
+  getPrinter as getConfigPrinter,
+  listPrinters as listConfigPrinters,
+  touchPrinterLastSeen,
+  type PrinterEntry,
+} from "../configuracion/service";
 import { encodeDocument, columnsForWidth, docToText } from "./escpos/encoder";
 import { drawerPulse, init } from "./escpos/commands";
 import { PrintEvents } from "./events";
 import { PrinterHealthMonitor } from "./health";
 import type { Clock, PrintJobsRepo } from "./repo";
 import { renderTestPrint, type TestPrintData } from "./templates";
-import type { DocumentType, PrintDoc, PrinterConfig, PrinterStatus, PrinterStatusValue } from "./types";
+import type {
+  Codepage,
+  DocumentType,
+  PrintDoc,
+  PrinterConfig,
+  PrinterStation,
+  PrinterStatus,
+  PrinterStatusValue,
+} from "./types";
 import type { PrintWorker, PrinterRegistry } from "./worker";
 
 export type PrintErrorCode =
@@ -92,6 +107,40 @@ export function createInMemoryPrinterRegistry(printers: PrinterConfig[]): Printe
     updateLastSeen: (printerId, atIso) => {
       const printer = byId.get(printerId);
       if (printer) printer.lastSeenAt = atIso;
+    },
+  };
+}
+
+/**
+ * Adaptador SQLite del puerto `PrinterRegistry`: proyecta `printers`
+ * (propiedad de Configuración) a `PrinterConfig` y delega `last_seen_at` al
+ * servicio dueño de la tabla (`RT-11`).
+ */
+export function createSqlitePrinterRegistry(db: SqliteDb): PrinterRegistry {
+  const toPrinterConfig = (printer: PrinterEntry): PrinterConfig => ({
+    id: printer.id,
+    name: printer.name,
+    ip: printer.ip,
+    port: printer.port,
+    station: printer.station as PrinterStation,
+    paperWidthMm: printer.paperWidthMm,
+    codepage: printer.codepage as Codepage,
+    supportsDleEot: printer.supportsDleEot,
+    isDefaultFallback: printer.isDefaultFallback,
+    active: printer.active,
+    lastSeenAt: printer.lastSeenAt,
+  });
+
+  return {
+    getPrinter(id) {
+      const printer = getConfigPrinter(db, id);
+      return printer ? toPrinterConfig(printer) : undefined;
+    },
+    listPrinters() {
+      return listConfigPrinters(db).map(toPrinterConfig);
+    },
+    updateLastSeen(printerId, atIso) {
+      touchPrinterLastSeen(db, printerId, atIso);
     },
   };
 }

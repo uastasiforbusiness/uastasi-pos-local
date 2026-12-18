@@ -16,10 +16,10 @@
 
 ## F1 — Impresión ESC/POS
 
-- [ ] **F1-01** Esquema y repositorio de impresión (`printers`, `printer_routes`, `print_jobs`) y resolución de ruteo — parcial: `print_jobs` (DDL, repo y llave compuesta) ya vive en `server/modules/impresion/` (7 pruebas); faltan `printers` y `printer_routes` en `configuracion` y la resolución de ruteo completa
-- [ ] **F1-02** Encoder ESC/POS, codepages (`PC858`/`CP850`/`WPC1252`) y comandos + tests de bytes — cubierto por `server/modules/impresion/escpos/` (`commands.ts`, `codepage.ts`, `encoder.ts`) con 11 pruebas de bytes; falta validación final del ticket
+- [x] **F1-01** Esquema y repositorio de impresión (`printers`, `printer_routes`, `print_jobs`) y resolución de ruteo ✅ 17 dic 2026: DDL `printers`/`printer_routes` en `configuracion` integrado a `applyCoreSchema`; CRUD con auditoría, `is_default_fallback` atómico y `PRINTER_IN_USE` (ESP-CFG-65); ruteo categoría → estación → fallback global con `station_override`; `PrinterRegistry` SQLite en `impresion/service.ts`; 9 pruebas nuevas (suite 18 archivos / 213 pruebas)
+- [x] **F1-02** Encoder ESC/POS, codepages (`PC858`/`CP850`/`WPC1252`) y comandos + tests de bytes ✅ 17 dic 2026: `server/modules/impresion/escpos/` con 11 pruebas de bytes (golden por comando, `PC858→19`/`CP850→2`/`WPC1252→16`, Latin-1 nunca UTF-8)
 - [ ] **F1-03** Worker serializado por IP, backoff 5/15/60/300 s, `dead_letter` y fallback de un nivel — cubierto en gran parte por `server/modules/impresion/worker.ts` + `health.ts` (6 + 9 pruebas); falta el fallback de un nivel con banner `⚠ FALLBACK` verificado end-to-end
-- [ ] **F1-04** Plantillas: comanda delta, anulación, expo, venta, delivery/pickup y test print + golden tests — cubierto por `server/modules/impresion/templates/` (6 plantillas + `common.ts`/`format.ts`/`index.ts`) con 15 golden tests
+- [x] **F1-04** Plantillas: comanda delta, anulación, expo, venta, delivery/pickup y test print + golden tests ✅ 17 dic 2026: `server/modules/impresion/templates/` con 15 golden tests (6 plantillas, comanda sin precios, leyenda no fiscal, delivery con hora prometida y conteo, reimpresión marcada)
 - [ ] **F1-05** Integración transaccional en Comandas/Ventas/Caja (jobs + pulso de cajón) y eventos
 - [ ] **F1-06** tRPC de impresoras/rutas/cola + UI Settings sección 7 + test print y reimpresión auditada
 - [ ] **F1-07** Aceptación F1: P-06, P-18, P-25 + runbook de impresión
