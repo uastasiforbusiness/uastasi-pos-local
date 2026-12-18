@@ -28,7 +28,7 @@ El servidor local comparte una base SQLite entre la operación, la configuració
 
 ### 3.2 Validación del driver (F0-02)
 
-`node scripts/check-sqlite.mjs` pasó en Linux con Node 24.23.0. Esto no valida el driver dentro del instalador Windows. El empaquetado y la prueba de instalación limpia siguen pendientes.
+`node scripts/check-sqlite.mjs` pasó en Linux con Node 24.23.0. Esto no valida el driver dentro del instalador Windows. El empaquetado y la prueba de instalación limpia siguen pendientes (**F0-02 pendiente de entorno Windows**).
 
 ### 3.3 Migración v1→v2 y remigración (F2-02, F2-12)
 
@@ -44,19 +44,22 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 ## 5. Transporte y escritorio (F2-14, F2-15)
 
 - `server/routers.ts` monta `system.health` y los tres routers de impresión. En producción, los procedimientos protegidos resuelven el actor desde el token de sesión Bearer. Ignoran el actor inyectado y los headers de actor. El guard traduce `PERMISSION_DENIED` a `FORBIDDEN`.
-- El navegador inicia sesión por PIN en HTTP y se conecta a Socket.io con el token. El servidor filtra las vistas por rol. Las sesiones en memoria no sobreviven a un reinicio del servidor.
+- El navegador inicia sesión por PIN en HTTP y se conecta a Socket.io con el token. El servidor filtra las vistas por rol. El módulo `acceso` persiste las sesiones en la tabla `sessions` (token hasheado) y una reapertura del archivo SQLite las conserva (probado en F2-11 P-02); sin embargo, la composición raíz (`authHttp`, `socketServer` y `LocalPosStore`) todavía resuelve identidad contra un mapa en memoria, por lo que un reinicio real del servidor invalida los tokens de los navegadores. Conectar esa ruta queda en F3-01.
 - `desktop/main.cjs` inicia el servidor embebido y abre la ventana de caja. Usa el bloqueo de instancia única y enfoca la primera ventana cuando recibe el evento de una segunda instancia. El servidor embebido falla si el puerto configurado está ocupado. Electron muestra un diálogo y sale.
 - El cliente Socket.io genera `commandId` antes de enviar el comando. El middleware de idempotencia rechaza la reutilización con payload diferente cuando hay un hash registrado. Los routers de impresión lo usan. No todos los comandos operativos pasan por ese middleware.
 
 ## 6. Verificación
 
+Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F2-11:
+
 | Comando | Resultado en Linux |
 |---|---|
 | `pnpm check` (`tsc --noEmit`) | Verde |
-| `pnpm test` (`vitest run`) | **27 archivos y 300 pruebas**. Se añadieron 5 de cobros, 5 de stock y 5 de permisos sobre la base de 285 pruebas. |
-| `pnpm test -- server/pos/store.test.ts server/middlewares/permissions.test.ts server/db/v2Migration.test.ts` | Verde, incluidas las pruebas existentes de no duplicación en remigración. |
-| `vitest run --coverage` | No generó informe: falta `@vitest/coverage-v8`. No se añadió la dependencia. No hay un porcentaje de líneas verificado. |
-| `pnpm build`, `pnpm desktop:check`, `node scripts/check-sqlite.mjs` | Verdes. |
+| `pnpm test` (`vitest run`) | **45 archivos y 438 pruebas verdes**, duración **28.22 s**. Incluye las 11 pruebas nuevas de aceptación F2 (`server/modules/acceptance-f2.test.ts`). |
+| `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` | 11/11 verdes (1.74 s): P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24. |
+| `pnpm build` (`vite build && esbuild`) | Verde (1850 módulos; aviso de chunk >500 kB, no bloqueante). |
+| `vitest run --coverage` | No genera informe: falta `@vitest/coverage-v8` (F3-11). No se añadió la dependencia; no hay porcentaje de líneas verificado. |
+| `pnpm desktop:check`, `node scripts/check-sqlite.mjs` | Verdes en la línea base previa; no se re-ejecutaron en F2-11. |
 
 ## 7. Tabla de riesgos originales (F2)
 
@@ -66,11 +69,13 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 | Dinero flotante / centavos | CERRADO | `shared/money.ts` con `toCents`/`fromCents`/`roundHalfUp`/`formatMoney`; `server/pos/store.ts` persiste el blob `moneyVersion: 2` solo con campos `*Cents` enteros (ventas, pagos, productos, comandas, delivery, turnos, caja, tarifas y reportes); `order_items` congela `unit_price_cents`, `unit_cost_cents` y `tax_rate_pct`; el migrador v1→v2 convierte decimales históricos con `toCents` half-up y soporta el blob actual en centavos; la UI usa `formatMoney` y sin campos monetarios flotantes. Evidencia: `shared/money.test.ts`, `server/pos/store.test.ts`, `server/db/v2Migration.test.ts`, `server/modules/ventas/ventas.test.ts`, `pnpm test` 44 archivos / 406 pruebas verdes; grep de campos `total/subtotal/tax/cost: number` sin campos monetarios | F2-03, F2-16 | 95899b3, F2-16 |
 | Lastre de plantilla Manus | CERRADO | `grep __manus__` / `template.json` sin imports en código; eliminado del lockfile | F0-01 | b56dea6 |
 | Autorización por evento en socket | CERRADO | `SOCKET_EVENT_POLICY` en `server/pos/socketServer.ts:26` con roles por evento; `authorizeSocketEvent` valida rol, niega evento sin política y audita; pruebas `socketServer.test.ts` (kitchen denegado cash:open/product:save, cashier permitido order:create, headers forjados ignorados) | F2-15 | 9e50fab |
+| Idempotencia `commandId` | PARCIAL | Middleware con hash de payload (`CONFLICT` auditado), `runMutation` en routers tRPC, router `printers` y replay de `createOrder` probado (P-01/P-11); los servicios modulares no se envuelven solos y los comandos Socket `order:create`/`table:checkout`/`cash:close`/`product:save` no pasan por `processed_commands` | F2-07 | pendiente |
 | Cobertura de módulos críticos (pagos/stock/permisos) | ABIERTO | `vitest run --coverage` no ejecuta (falta `@vitest/coverage-v8`) | F3-11 | pendiente |
 
 ## 7.1 Riesgos abiertos (deuda)
 
-- **Datos:** los cambios del store aún pueden dejar v2 desactualizado. El dinero del blob y la UI ya se persiste y consume en centavos enteros (`moneyVersion: 2`, F2-16). La idempotencia no cubre todos los comandos críticos (F2-07).
+- **Datos:** los cambios del store aún pueden dejar v2 desactualizado. El dinero del blob y la UI ya se persiste y consume en centavos enteros (`moneyVersion: 2`, F2-16). La idempotencia no cubre todos los comandos críticos (F2-07 parcial; ver §9).
+- **Sesiones tras reinicio:** el módulo `acceso` y `sessions` sobreviven reapertura de SQLite (F2-11 P-02), pero la composición raíz sigue usando el mapa en memoria de `LocalPosStore`; los tokens de navegador no sobreviven un reinicio real hasta F3-01.
 - **Cobros:** CERRADO en F2-17. El cobro valida desglose exacto, métodos activos, importes positivos y efectivo entregado ≥ asignado antes de mutar orden, delivery, venta, stock o caja; persiste `cash_assigned_cents` y `cash_tendered_cents` en `sales` y expone el vuelto en centavos. El checkout legado ya no marca la orden como pagada antes de validar. Pendiente menor: la UI de cobro aún no captura el efectivo entregado (el ingreso tRPC quedó congelado en F2-17; el dominio acepta `cashTenderedCents`).
 - **Permisos de caja:** CERRADO en F2-18. `RN-CAJ-07`: solo el titular del turno (`shifts.opened_by`) puede cerrarlo; otro cajero recibe `SHIFT_NOT_OWNER` (`FORBIDDEN`); Admin puede cerrar uno ajeno con auditoría `close_foreign`; un turno legacy sin titular solo lo cierra Admin. Aplicado en `caja/service.ts`, `LocalPosStore.closeShift` y el guard `canCloseShift` de `middlewares/permissions.ts`.
 - **Windows:** queda por confirmar el instalador, el foco de la ventana, el diálogo nativo de puerto ocupado y la reconexión desde un navegador real. Consulta [el checklist operativo](architecture-local.md#21-checklist-manual-f2-14f2-15-electron-puerto-y-red).
@@ -78,3 +83,33 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 ## 8. Higiene de plantilla (F0-01)
 
 No hay plugins ni archivos de plantilla Manus en el código productivo. El manifiesto y el lockfile excluyen el driver MySQL opcional de Drizzle de la resolución. El grep aún encuentra la exclusión, los metadatos del peer opcional en el lockfile y menciones históricas en el plan y las reglas. No son imports ni dependencias instaladas.
+
+## 9. F2 cerrada (18 dic 2026)
+
+F2 — Datos v2 y modularización queda cerrada con la aceptación de F2-11 y deuda documentada. No se cambió lógica de negocio en el cierre: solo se añadió `server/modules/acceptance-f2.test.ts` (11 escenarios) y documentación.
+
+**Evidencia:** `pnpm check` verde; `pnpm test` 45 archivos / 438 pruebas verdes (28.22 s); `pnpm build` verde; `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` 11/11 verdes (1.74 s). `todo.md` y `docs/plan-implementacion-ia.md` sincronizados: F2-11 `[x]`; F2-01..F2-06, F2-08..F2-18 `[x]`; F2-07 queda `[ ]` parcial con nota justificada.
+
+| Prueba F2-11 (etiqueta del ticket) | Cubre | Resultado |
+|---|---|---|
+| P-01 | Dos terminales crean la misma orden con `commandId` distinto → sin duplicación | Verde |
+| P-02 | Reapertura del `.db` conserva sesión (`sessions`), turno, comanda y cola de impresión | Verde (módulos/SQLite) |
+| P-05 | Corte de energía durante escritura: WAL + `synchronous=FULL`, `integrity_check=ok` en copia en caliente | Verde |
+| P-08 | Catálogo con flags combinables, `trackStock` y precio 0 (`PRICE_ZERO`) | Verde |
+| P-10 | Migración v1→v2 conserva totales exactos, pagos, stock, ítems y contadores | Verde |
+| P-11 | Replay del mismo `commandId` no duplica comanda ni stock | Verde |
+| P-12 | Mesa → cocina/barra → cobro mixto → corte con diferencia 0 | Verde |
+| P-13 | Sin broadcast `pos:state`; eventos incrementales y snapshot filtrados por rol | Verde |
+| P-21 | IVA 16 % sobre 270.00 = 43.20 exacto; cambio de IVA no altera venta histórica | Verde |
+| P-22 | Producto combinado `sellable+ingredient` descuenta insumos de su receta | Verde |
+| P-24 | Transferencia a mesa ocupada y baja de mesa con comanda abierta fallan (`TABLE_HAS_OPEN_ORDERS`) | Verde |
+
+> Nota de mapeo: las etiquetas de este listado son las del ticket F2-11 y difieren de la numeración canónica de `docs/reglas.md` §10 (p. ej. el reinicio del server es P-03 canónico y el replay es P-04). Las pruebas ejecutan el criterio descrito en el ticket.
+
+**Deuda abierta que no bloquea F2:**
+
+- **F2-07 parcial:** la idempotencia cubre middleware, routers tRPC (`runMutation`) y `printers`, y hay replay de `createOrder`; falta envolver servicios modulares y comandos Socket `order:create`/`table:checkout`/`cash:close`/`product:save`. No se marcó `[x]` sin evidencia.
+- **F3-01 (P-02/P-03 canónico):** `LocalPosStore`/`authHttp`/`socketServer` conservan sesiones en memoria; el reinicio real del servidor invalida tokens hasta conectar `sessions`. Verificación manual pendiente en `docs/architecture-local.md` §2.1.
+- **F2-17 (menor):** la UI de cobro aún no captura el efectivo entregado; el dominio sí acepta `cashTenderedCents`.
+- **F3-11:** cobertura sin proveedor `@vitest/coverage-v8`; no hay porcentaje de líneas.
+- **F0-02:** driver/empaquetado pendiente de entorno Windows; `node scripts/check-sqlite.mjs` verde en Linux.

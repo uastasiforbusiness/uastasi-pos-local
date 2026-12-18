@@ -41,6 +41,14 @@ Router LAN dedicado (sin internet en operación)
 
 ### 2.1 Checklist manual F2-14/F2-15 (Electron, puerto y red)
 
+**Aceptación F2 (F2-11) — comprobaciones manuales PENDIENTES (no verificar en UI real en esta sesión)**
+
+- **P-02/P-03 reinicio real del servidor en mitad de turno — PENDIENTE verificación en Windows/navegador.** La prueba automática `server/modules/acceptance-f2.test.ts` (P-02) reabre el mismo archivo SQLite y confirma que la sesión de `acceso` (`sessions`), el turno abierto, la comanda y el job de impresión sobreviven. En el servidor compuesto, `authHttp`/`socketServer`/`LocalPosStore` aún resuelven identidad contra un mapa en memoria (F3-01): reinicia de verdad el servidor con un navegador en sesión y verifica si pide PIN al reconectar. Documentar el resultado cuando F3-01 conecte la tabla `sessions` a la raíz.
+- **P-05 corte de energía real — PENDIENTE verificación en Windows.** La prueba automática copia en caliente `.db` + `-wal`/`-shm`, comprueba `journal_mode=wal`, `synchronous=2` y `PRAGMA integrity_check=ok` al reabrir. Falta un corte real de energía durante escritura sobre el equipo piloto (cubierto por F3-07).
+- **P-12/P-21/P-22/P-24 en navegador — PENDIENTE verificación manual.** El flujo de mesa, cobro mixto, corte, cambio de IVA, receta combinada y bloqueo de mesa ocupada está cubierto por pruebas de módulo; falta repetirlo desde la UI en el piloto Windows conforme al checklist F2-09 anterior.
+
+**Evidencia automática F2-11 (18 dic 2026):** `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` 11/11 verdes (1.74 s); `pnpm check` verde; `pnpm test` 45 archivos / 438 pruebas verdes (28.22 s); `pnpm build` verde. Detalle en `docs/estado-actual-codigo.md` §6 y §9. Estas pruebas no sustituyen la verificación en Windows/navegador real.
+
 Usa el instalador Windows y datos de prueba. Registra la versión de Windows y el build probado. Sustituye el estado de cada ítem por «verificado manualmente el <fecha> por <quién>» solo si observas el resultado esperado.
 
 **Doble instancia — PENDIENTE verificación en Windows**
