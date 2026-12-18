@@ -12,6 +12,8 @@
  */
 
 import { createHash, randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
+import { existsSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { PosTransaction } from "../../db/client";
 import type { SqliteDb } from "../../db/sqlite";
 import {
@@ -285,6 +287,57 @@ export function getEmployee(db: SqliteDb, employeeId: string): Employee | null {
   return row ? toEmployee(row) : null;
 }
 
+/** Verifica que exista al menos un administrador activo con PIN hasheado no vacío. */
+export function hasActiveAdminWithPin(db: SqliteDb): boolean {
+  return new PersonalRepo(db)
+    .listEmployees({ activeOnly: true })
+    .some(row => row.role === "admin" && row.pin_hash.trim().length > 0);
+}
+
+/**
+ * Purga el PIN inicial desechable de disco (`RN-CFG-02`).
+ *
+ * Se invoca al completar el onboarding y al cambiar/restablecer un PIN. Nunca
+ * escribe el PIN ni su hash: solo elimina `initial-activation.json` y deja un
+ * marcador sin datos sensibles para que Electron no lo regenere.
+ */
+export function purgeInitialPinFile(options: { filePath?: string; completedAt?: string } = {}): string[] {
+  const seen = new Set<string>();
+  const candidates: string[] = [];
+  const addCandidate = (value: string | undefined) => {
+    const trimmed = value?.trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    candidates.push(trimmed);
+  };
+  addCandidate(options.filePath);
+  addCandidate(process.env.UASTASI_INITIAL_PIN_FILE);
+  addCandidate(process.env.UASTASI_ACTIVATION_FILE);
+  const dataFile = process.env.POS_DATA_FILE?.trim();
+  if (dataFile) {
+    const dataDir = dirname(dataFile);
+    addCandidate(join(dataDir, "initial-activation.json"));
+    addCandidate(join(dirname(dataDir), "initial-activation.json"));
+  }
+  const purged: string[] = [];
+  const completedAt = options.completedAt ?? new Date().toISOString();
+  for (const filePath of candidates) {
+    if (!existsSync(filePath)) continue;
+    try {
+      unlinkSync(filePath);
+      const marker = join(dirname(filePath), "activation-complete.json");
+      if (!existsSync(marker)) {
+        writeFileSync(marker, JSON.stringify({ completedAt }), { mode: 0o600 });
+      }
+      purged.push(filePath);
+    } catch {
+      // Un fallo de disco no revierte la transacción de onboarding/PIN.
+    }
+  }
+  if (purged.length > 0) delete process.env.UASTASI_INITIAL_ADMIN_PIN;
+  return purged;
+}
+
 /**
  * Busca un empleado activo cuyo PIN coincida (solo servidor). El hash nunca
  * sale de este módulo (`RN-PER-01`, `RN-PER-03`).
@@ -405,7 +458,10 @@ export function updateEmployee(
     updated_at: updatedAt,
   };
   repo.updateEmployee(row);
-  if (input.pin !== undefined) repo.updateEmployeePin(row.id, nextPinHash, updatedAt);
+  if (input.pin !== undefined) {
+    repo.updateEmployeePin(row.id, nextPinHash, updatedAt);
+    purgeInitialPinFile({ completedAt: updatedAt });
+  }
 
   if (deactivating) {
     // Baja lógica con fichajes abiertos: se cierran primero (`ESP-CFG-50`).
@@ -477,6 +533,7 @@ export function resetEmployeePin(
       : requirePin(input.newPin, "El nuevo PIN");
   const updatedAt = nowOf(context);
   repo.updateEmployeePin(current.id, hashPin(newPin), updatedAt);
+  purgeInitialPinFile({ completedAt: updatedAt });
   const updated = repo.getEmployee(current.id) as EmployeeRow;
   auditFor(tx, context).record({
     module: "personal",

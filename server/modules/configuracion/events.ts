@@ -15,6 +15,7 @@ export const ConfiguracionEvents = {
   ProfileChanged: "profile:changed",
   PrintersUpdated: "printers:updated",
   OnboardingStatusChanged: "onboarding:statusChanged",
+  OnboardingCompleted: "onboarding:completed",
 } as const;
 
 export type SettingUpdatedPayload = EventEnvelope & {
@@ -42,6 +43,11 @@ export type OnboardingStatusChangedPayload = EventEnvelope & {
   checklist: OnboardingSettings["checklist"];
 };
 
+export type OnboardingCompletedPayload = EventEnvelope & {
+  completedAt: string;
+  noPrinterMode: boolean;
+};
+
 export type ConfiguracionEvent =
   | { type: typeof ConfiguracionEvents.SettingUpdated; payload: SettingUpdatedPayload }
   | { type: typeof ConfiguracionEvents.FeatureFlagsUpdated; payload: FeatureFlagsUpdatedPayload }
@@ -50,7 +56,8 @@ export type ConfiguracionEvent =
   | {
       type: typeof ConfiguracionEvents.OnboardingStatusChanged;
       payload: OnboardingStatusChangedPayload;
-    };
+    }
+  | { type: typeof ConfiguracionEvents.OnboardingCompleted; payload: OnboardingCompletedPayload };
 
 export type ConfiguracionEventListener = (event: ConfiguracionEvent) => void;
 
@@ -76,5 +83,9 @@ export class ConfiguracionEventEmitter {
 
   onboardingStatusChanged(payload: OnboardingStatusChangedPayload): void {
     this.listener?.({ type: ConfiguracionEvents.OnboardingStatusChanged, payload });
+  }
+
+  onboardingCompleted(payload: OnboardingCompletedPayload): void {
+    this.listener?.({ type: ConfiguracionEvents.OnboardingCompleted, payload });
   }
 }

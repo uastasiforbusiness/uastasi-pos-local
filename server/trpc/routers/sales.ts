@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import { PAYMENT_METHODS } from "../../../shared/types";
+import * as configuracionService from "../../modules/configuracion/service";
 import * as ventasService from "../../modules/ventas/service";
 import { roleMutation, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
@@ -41,16 +42,18 @@ const registerSchema = z.object({
 });
 
 export const salesRouter = router({
-  list: roleQuery(SALES_ROLES, listSchema, ({ ctx, input }) =>
-    ventasService.listSales(ctx.db.connection, {
+  list: roleQuery(SALES_ROLES, listSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return ventasService.listSales(ctx.db.connection, {
       from: input?.from,
       to: input?.to,
       shiftId: input?.shiftId,
       limit: input?.limit,
-    }),
-  ),
+    });
+  }),
 
   get: roleQuery(SALES_ROLES, getSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
     const sale = ventasService.getSale(ctx.db.connection, input.saleId);
     if (!sale) {
       throw new ventasService.VentasError("NOT_FOUND", `No existe la venta ${input.saleId}.`);
@@ -58,8 +61,9 @@ export const salesRouter = router({
     return sale;
   }),
 
-  register: roleMutation(SALES_ROLES, registerSchema, ({ ctx, input }) =>
-    runMutation(
+  register: roleMutation(SALES_ROLES, registerSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return runMutation(
       ctx,
       input,
       { module: "ventas", entity: "sale", entityId: input.orderIds[0] },
@@ -70,6 +74,6 @@ export const salesRouter = router({
           payments: input.payments,
           serviceFeeCents: input.serviceFeeCents,
         }),
-    ),
-  ),
+    );
+  }),
 });

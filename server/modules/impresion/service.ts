@@ -354,6 +354,30 @@ export type OrderDeltaJobInput = {
 };
 
 /**
+ * F3-05: confirma si existe al menos un `test_print` terminado con éxito en
+ * `print_jobs` (ítem 7 del onboarding). Lee `print_jobs` por su repo dueño.
+ */
+export function hasSuccessfulTestPrint(
+  db: SqliteDb,
+  options: { printerId?: string } = {},
+): boolean {
+  const repo = new PrintJobsRepo(
+    db as unknown as ConstructorParameters<typeof PrintJobsRepo>[0],
+  );
+  try {
+    return repo
+      .listByStatus("done")
+      .some(
+        job =>
+          job.documentType === "test_print" &&
+          (!options.printerId || job.printerId === options.printerId),
+      );
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Encola un `order_delta` ya ruteado por Comandas usando la API pública de
  * Impresión. Mantiene la llave idempotente
  * `(command_id, printer_id, document_type)`: el fallback KDS y el ticket

@@ -12,6 +12,7 @@ import {
   STATIONS,
 } from "../../../shared/types";
 import * as comandasService from "../../modules/comandas/service";
+import * as configuracionService from "../../modules/configuracion/service";
 import { roleMutation, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
 
@@ -64,8 +65,9 @@ const statusSchema = z.object({
 });
 
 export const ordersRouter = router({
-  list: roleQuery(READ_ROLES, listSchema, ({ ctx, input }) =>
-    comandasService.listOrders(ctx.db.connection, {
+  list: roleQuery(READ_ROLES, listSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return comandasService.listOrders(ctx.db.connection, {
       station: input?.station,
       status: input?.status,
       tableId: input?.tableId,
@@ -73,10 +75,11 @@ export const ordersRouter = router({
       paymentStatus: input?.paymentStatus,
       openOnly: input?.openOnly,
       limit: input?.limit,
-    }),
-  ),
+    });
+  }),
 
   get: roleQuery(READ_ROLES, getSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
     const order = comandasService.getOrder(ctx.db.connection, input.orderId);
     if (!order) {
       throw new comandasService.ComandasError("NOT_FOUND", `No existe la comanda ${input.orderId}.`);
@@ -84,8 +87,9 @@ export const ordersRouter = router({
     return order;
   }),
 
-  create: roleMutation(WRITE_ROLES, createSchema, ({ ctx, input }) =>
-    runMutation(
+  create: roleMutation(WRITE_ROLES, createSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return runMutation(
       ctx,
       input,
       { module: "comandas", entity: "order_group", entityId: input.tableId ?? input.customerName },
@@ -101,11 +105,12 @@ export const ordersRouter = router({
           items: input.items,
           paymentMethod: input.paymentMethod,
         }),
-    ),
-  ),
+    );
+  }),
 
-  updateStatus: roleMutation(STATUS_ROLES, statusSchema, ({ ctx, input }) =>
-    runMutation(
+  updateStatus: roleMutation(STATUS_ROLES, statusSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return runMutation(
       ctx,
       input,
       { module: "comandas", entity: "order", entityId: input.orderId },
@@ -115,6 +120,6 @@ export const ordersRouter = router({
           status: input.status,
           reason: input.reason,
         }),
-    ),
-  ),
+    );
+  }),
 });

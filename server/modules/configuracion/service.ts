@@ -33,6 +33,13 @@ import {
   type OnboardingSettings,
 } from "../../../shared/settings";
 import { createAuditService } from "../auditoria/service";
+import { listCategories, listProducts } from "../catalogo/service";
+import { listOrders } from "../comandas/service";
+import { listDeliveryZones } from "../delivery/service";
+import { hasSuccessfulTestPrint } from "../impresion/service";
+import { listTables, listZones } from "../mesas/service";
+import { getEmployee, hasActiveAdminWithPin, purgeInitialPinFile } from "../personal/service";
+import { listPaymentMethods } from "../ventas/service";
 import { ConfiguracionEventEmitter } from "./events";
 import { ConfiguracionRepo } from "./repo";
 import type { BusinessProfileRow, PrinterRouteRow, PrinterRow } from "./schema";
@@ -53,7 +60,9 @@ export type ConfigErrorCode =
   | "PENDING_ORDERS_EXIST"
   | "STATION_IN_USE"
   | "PRINTER_IN_USE"
-  | "MISSING_PRINTER";
+  | "MISSING_PRINTER"
+  | "ONBOARDING_INCOMPLETE"
+  | "PERMISSION_DENIED";
 
 export class ConfiguracionError extends Error {
   constructor(
@@ -69,6 +78,8 @@ export class ConfiguracionError extends Error {
 export type MutationContext = {
   actorId: string;
   actorName: string;
+  /** Rol resuelto por el guard de Acceso; usado por comandos sensibles de onboarding. */
+  actorRole?: string;
   updatedAt?: string;
   commandId?: string | null;
   deviceId?: string | null;
@@ -391,6 +402,12 @@ export function setActiveProfile(
     return { profileId: profileId.data, previousProfileId: previous, changed: false };
   }
 
+  // P-23: el perfil destino no puede dejar estaciones activas sin impresora.
+  assertStationPrintersConsistency(
+    tx.connection,
+    resolveProfileFeatureFlags(tx.connection, profileId.data),
+  );
+
   const updatedAt = updatedAtOf(input);
   repo.deactivateProfiles(input.actorId, updatedAt);
   repo.activateProfile(profileId.data, updatedAt, input.actorId, updatedAt);
@@ -494,6 +511,34 @@ export function setFeatureFlag(
   const isOverride = input.enabled !== defaultEnabled;
   const previous = repo.getFeatureFlag(key, profileId);
   const updatedAt = updatedAtOf(input);
+  const activeProfile = repo.getActiveProfile()?.id as BusinessProfile | undefined;
+  const isActive = activeProfile === profileId;
+  const previousEnabled = previous ? previous.enabled === 1 : defaultEnabled;
+
+  if (isActive && (key === "kitchen.enabled" || key === "bar.enabled")) {
+    const station = key === "kitchen.enabled" ? "kitchen" : "bar";
+    // P-29 / ESP-CFG-11: no se apaga una estación con comandas activas.
+    if (previousEnabled && !input.enabled) {
+      const openOrders = listOrders(tx.connection, { station, openOnly: true, limit: 1 });
+      if (openOrders.length > 0) {
+        throw new ConfiguracionError(
+          "STATION_IN_USE",
+          `No se puede desactivar la estación ${station}: tiene comandas activas.`,
+        );
+      }
+    }
+    // P-23 / ESP-CFG-10: una estación activa necesita impresora salvo modo Solo KDS.
+    if (
+      input.enabled &&
+      !isNoPrinterMode(tx.connection) &&
+      !stationHasActivePrinter(tx.connection, station)
+    ) {
+      throw new ConfiguracionError(
+        "MISSING_PRINTER",
+        `La estación ${station} está activa sin impresora asignada.`,
+      );
+    }
+  }
 
   repo.upsertFeatureFlag({
     key,
@@ -999,19 +1044,64 @@ export function resolvePrinterRoute(
 }
 
 
-// --- Onboarding (F2-10; validaciones completas en F3-05) ---------------------
+// --- Onboarding (F3-05, docs/modulo-configuracion.md §8.3) -----------------
+
+export const ONBOARDING_STEPS = [
+  {
+    stepId: 1,
+    title: "Perfil de negocio configurado",
+    description: "Perfil activo y nombre del negocio definidos.",
+    blocking: true,
+  },
+  {
+    stepId: 2,
+    title: "Al menos un empleado admin con PIN",
+    description: "Empleado activo con rol admin y PIN hasheado.",
+    blocking: true,
+  },
+  {
+    stepId: 3,
+    title: "Al menos una impresora configurada",
+    description: "Impresora activa o modo Solo KDS aceptado.",
+    blocking: true,
+  },
+  {
+    stepId: 4,
+    title: "Al menos una categoría y un producto",
+    description: "Catálogo mínimo activo para operar.",
+    blocking: true,
+  },
+  {
+    stepId: 5,
+    title: "Al menos una zona/mesa o delivery configurado",
+    description: "Topología de salón o zona de delivery activa.",
+    blocking: true,
+  },
+  {
+    stepId: 6,
+    title: "Al menos un método de pago activo",
+    description: "Catálogo de pagos con al menos un método habilitado.",
+    blocking: true,
+  },
+  {
+    stepId: 7,
+    title: "Test print exitoso o modo Solo KDS aceptado",
+    description: "Job test_print en done o bypass auditado de admin.",
+    blocking: true,
+  },
+] as const;
 
 export type OnboardingChecklistItem = OnboardingSettings["checklist"][number];
 
 export type OnboardingStatus = {
   completedAt: string | null;
   completed: boolean;
+  readOnly: boolean;
   checklist: OnboardingChecklistItem[];
   noPrinterMode: boolean;
 };
 
-/** Estado actual de onboarding leído de `settings.onboarding.*`. */
-export function getOnboardingStatus(db: SqliteDb): OnboardingStatus {
+function readOnboardingSettings(db: SqliteDb): OnboardingSettings {
   const repo = new ConfiguracionRepo(db);
   const read = <T>(key: string, fallback: T): T => {
     const row = repo.getSetting(key);
@@ -1023,15 +1113,124 @@ export function getOnboardingStatus(db: SqliteDb): OnboardingStatus {
     }
   };
   const defaults = DEFAULT_SETTINGS.onboarding;
-  const completedAt = read<string | null>("onboarding.completed_at", defaults.completed_at);
-  const checklist = read<OnboardingChecklistItem[]>("onboarding.checklist", defaults.checklist);
-  const noPrinterMode = read<boolean>("onboarding.no_printer_mode", defaults.no_printer_mode);
   return {
-    completedAt,
-    completed:
-      completedAt !== null || (checklist.length > 0 && checklist.every(item => item.completed)),
+    completed_at: read<string | null>("onboarding.completed_at", defaults.completed_at),
+    checklist: read<OnboardingChecklistItem[]>("onboarding.checklist", defaults.checklist),
+    no_printer_mode: read<boolean>("onboarding.no_printer_mode", defaults.no_printer_mode),
+  };
+}
+
+function isNoPrinterMode(db: SqliteDb): boolean {
+  return readOnboardingSettings(db).no_printer_mode;
+}
+
+function stationHasActivePrinter(db: SqliteDb, station: "kitchen" | "bar"): boolean {
+  const printers = listPrinters(db, { activeOnly: true });
+  if (printers.some(printer => printer.station === station || printer.isDefaultFallback)) {
+    return true;
+  }
+  return listPrinterRoutes(db).some(
+    route => route.station === station && printers.some(printer => printer.id === route.printerId),
+  );
+}
+
+function assertStationPrintersConsistency(db: SqliteDb, flags: FeatureFlagMap): void {
+  if (isNoPrinterMode(db)) return;
+  const stations: Array<["kitchen" | "bar", FeatureFlagKey]> = [
+    ["kitchen", "kitchen.enabled"],
+    ["bar", "bar.enabled"],
+  ];
+  for (const [station, key] of stations) {
+    if (flags[key] && !stationHasActivePrinter(db, station)) {
+      throw new ConfiguracionError(
+        "MISSING_PRINTER",
+        `La estación ${station} está activa sin impresora asignada.`,
+      );
+    }
+  }
+}
+
+function assertOnboardingAdmin(db: SqliteDb, context: MutationContext): void {
+  const role = context.actorRole ?? getEmployee(db, context.actorId)?.role ?? null;
+  if (role !== null && role !== "admin") {
+    throw new ConfiguracionError(
+      "PERMISSION_DENIED",
+      "Solo un administrador puede modificar el onboarding.",
+    );
+  }
+}
+
+/** Validación real e individual de cada uno de los 7 ítems del checklist. */
+export function isOnboardingStepValid(db: SqliteDb, stepId: number): boolean {
+  switch (stepId) {
+    case 1: {
+      const active = getActiveProfile(db);
+      const business = getBusinessInfo(db);
+      return active !== null && business.name.trim().length > 0;
+    }
+    case 2:
+      return hasActiveAdminWithPin(db);
+    case 3:
+      return isNoPrinterMode(db) || listPrinters(db, { activeOnly: true }).length > 0;
+    case 4:
+      return (
+        listCategories(db, { activeOnly: true }).length > 0 &&
+        listProducts(db, { activeOnly: true }).length > 0
+      );
+    case 5:
+      return (
+        listZones(db, { activeOnly: true }).length > 0 ||
+        listTables(db, { activeOnly: true }).length > 0 ||
+        listDeliveryZones(db, { activeOnly: true }).length > 0
+      );
+    case 6:
+      return listPaymentMethods(db).some(method => method.active);
+    case 7:
+      return isNoPrinterMode(db) || hasSuccessfulTestPrint(db);
+    default:
+      return false;
+  }
+}
+
+/** Evalúa los 7 ítems en vivo, conservando sólo timestamps de pasos ya cumplidos. */
+export function evaluateOnboardingChecklist(
+  db: SqliteDb,
+  stored: OnboardingChecklistItem[] = readOnboardingSettings(db).checklist,
+): OnboardingChecklistItem[] {
+  return ONBOARDING_STEPS.map(({ stepId }) => {
+    const valid = isOnboardingStepValid(db, stepId);
+    const saved = stored.find(item => item.stepId === stepId);
+    return {
+      stepId,
+      completed: valid,
+      completedAt: valid ? (saved?.completedAt ?? null) : null,
+    };
+  });
+}
+
+/** Estado actual de onboarding: validaciones reales + modo consulta tras completar. */
+export function getOnboardingStatus(db: SqliteDb): OnboardingStatus {
+  const stored = readOnboardingSettings(db);
+  const liveChecklist = evaluateOnboardingChecklist(db, stored.checklist);
+  const allLiveValid = liveChecklist.every(item => item.completed);
+  const completed = stored.completed_at !== null || allLiveValid;
+  const checklist =
+    stored.completed_at !== null
+      ? ONBOARDING_STEPS.map(({ stepId }) => {
+          const saved = stored.checklist.find(item => item.stepId === stepId);
+          return {
+            stepId,
+            completed: true,
+            completedAt: saved?.completedAt ?? stored.completed_at,
+          };
+        })
+      : liveChecklist;
+  return {
+    completedAt: stored.completed_at,
+    completed,
+    readOnly: completed,
     checklist,
-    noPrinterMode,
+    noPrinterMode: stored.no_printer_mode,
   };
 }
 
@@ -1039,39 +1238,124 @@ export function listOnboardingChecklist(db: SqliteDb): OnboardingChecklistItem[]
   return getOnboardingStatus(db).checklist;
 }
 
-/** Marca un paso del checklist (1..7). F3-05 agregará las validaciones bloqueantes. */
+/** Guard operativo: bloquea POS/Caja/Inventario/Mesas con ONBOARDING_INCOMPLETE. */
+export function assertOnboardingComplete(db: SqliteDb): void {
+  if (!getOnboardingStatus(db).completed) {
+    throw new ConfiguracionError(
+      "ONBOARDING_INCOMPLETE",
+      "Configure el sistema antes de operar.",
+    );
+  }
+}
+
+export function isOnboardingComplete(db: SqliteDb): boolean {
+  return getOnboardingStatus(db).completed;
+}
+
+function finalizeOnboarding(
+  tx: PosTransaction,
+  context: MutationContext,
+  options: ConfiguracionServiceOptions = {},
+): OnboardingStatus {
+  const completedAt = updatedAtOf(context);
+  const current = readOnboardingSettings(tx.connection);
+  const checklist = ONBOARDING_STEPS.map(({ stepId }) => ({
+    stepId,
+    completed: true,
+    completedAt:
+      current.checklist.find(item => item.stepId === stepId)?.completedAt ?? completedAt,
+  }));
+  setSetting(
+    tx,
+    { ...context, key: "onboarding.checklist", category: "onboarding", value: checklist },
+    options,
+  );
+  setSetting(
+    tx,
+    { ...context, key: "onboarding.completed_at", category: "onboarding", value: completedAt },
+    options,
+  );
+  const purged = purgeInitialPinFile({ completedAt });
+  auditFor(tx, context).record({
+    module: "settings",
+    entity: "onboarding",
+    entityId: "completed",
+    action: "complete",
+    detail: "Onboarding completado; se liberan los módulos operativos.",
+    newValue: { completed_at: completedAt, no_printer_mode: current.no_printer_mode },
+    commandId: context.commandId,
+  });
+  if (purged.length > 0) {
+    auditFor(tx, context).record({
+      module: "settings",
+      entity: "onboarding",
+      entityId: "initial_pin",
+      action: "initial_pin_purged",
+      detail: "PIN inicial desechable purgado de disco.",
+      newValue: { files: purged.length },
+      commandId: context.commandId,
+    });
+  }
+  const repo = new ConfiguracionRepo(tx.connection);
+  const emitter = options.events ?? new ConfiguracionEventEmitter();
+  emitter.onboardingStatusChanged({ ...eventEnvelope(context, repo), checklist });
+  emitter.onboardingCompleted({
+    ...eventEnvelope(context, repo),
+    completedAt,
+    noPrinterMode: current.no_printer_mode,
+  });
+  return getOnboardingStatus(tx.connection);
+}
+
+/** Marca un paso del checklist (1..7) sólo si su validación real se cumple y en orden. */
 export function completeOnboardingStep(
   tx: PosTransaction,
   context: MutationContext,
   input: { stepId: number },
   options: ConfiguracionServiceOptions = {},
 ): { checklist: OnboardingChecklistItem[] } {
+  assertOnboardingAdmin(tx.connection, context);
   if (!Number.isInteger(input.stepId) || input.stepId < 1 || input.stepId > 7) {
     throw new ConfiguracionError("INVALID_INPUT", `Paso de onboarding inválido: ${input.stepId}`);
   }
-  const current = getOnboardingStatus(tx.connection).checklist;
-  const existing = current.find(item => item.stepId === input.stepId);
-  if (existing?.completed) return { checklist: current };
+  const stored = readOnboardingSettings(tx.connection);
+  if (stored.completed_at !== null) {
+    throw new ConfiguracionError(
+      "CONFLICT",
+      "El onboarding ya fue completado; la sección está en modo consulta.",
+    );
+  }
+  if (!isOnboardingStepValid(tx.connection, input.stepId)) {
+    throw new ConfiguracionError(
+      "INVALID_INPUT",
+      `No se cumple la validación del paso ${input.stepId} del onboarding.`,
+    );
+  }
+  for (let previous = 1; previous < input.stepId; previous += 1) {
+    if (!isOnboardingStepValid(tx.connection, previous)) {
+      throw new ConfiguracionError(
+        "INVALID_INPUT",
+        `Completa los pasos del onboarding en orden: falta el paso ${previous}.`,
+      );
+    }
+  }
 
   const completedAt = updatedAtOf(context);
-  const updated = current.some(item => item.stepId === input.stepId)
-    ? current.map(item =>
-        item.stepId === input.stepId ? { ...item, completed: true, completedAt } : item,
-      )
-    : [...current, { stepId: input.stepId, completed: true, completedAt }].sort(
-        (left, right) => left.stepId - right.stepId,
-      );
-
+  const live = evaluateOnboardingChecklist(tx.connection, stored.checklist);
+  const updated = live.map(item =>
+    item.stepId === input.stepId
+      ? { ...item, completed: true, completedAt: item.completedAt ?? completedAt }
+      : item,
+  );
   setSetting(
     tx,
-    {
-      ...context,
-      key: "onboarding.checklist",
-      category: "onboarding",
-      value: updated,
-    },
+    { ...context, key: "onboarding.checklist", category: "onboarding", value: updated },
     options,
   );
+  if (updated.every(item => item.completed) && updated.every(item => isOnboardingStepValid(tx.connection, item.stepId))) {
+    const status = finalizeOnboarding(tx, context, options);
+    return { checklist: status.checklist };
+  }
   const repo = new ConfiguracionRepo(tx.connection);
   (options.events ?? new ConfiguracionEventEmitter()).onboardingStatusChanged({
     ...eventEnvelope(context, repo),
@@ -1080,41 +1364,75 @@ export function completeOnboardingStep(
   return { checklist: updated };
 }
 
-/** Modo "Solo KDS / Sin impresoras" con motivo explícito y auditado. */
+/** Finaliza el onboarding después de validar los 7 ítems reales. */
+export function completeOnboarding(
+  tx: PosTransaction,
+  context: MutationContext,
+  options: ConfiguracionServiceOptions = {},
+): OnboardingStatus {
+  assertOnboardingAdmin(tx.connection, context);
+  const stored = readOnboardingSettings(tx.connection);
+  if (stored.completed_at !== null) {
+    throw new ConfiguracionError(
+      "CONFLICT",
+      "El onboarding ya fue completado; la sección está en modo consulta.",
+    );
+  }
+  const missing = ONBOARDING_STEPS.filter(
+    step => !isOnboardingStepValid(tx.connection, step.stepId),
+  ).map(step => step.stepId);
+  if (missing.length > 0) {
+    throw new ConfiguracionError(
+      "ONBOARDING_INCOMPLETE",
+      `Faltan pasos del onboarding: ${missing.join(", ")}.`,
+    );
+  }
+  return finalizeOnboarding(tx, context, options);
+}
+
+/** Modo "Solo KDS / Sin impresoras" con motivo explícito y auditoría append-only. */
 export function enableNoPrinterMode(
   tx: PosTransaction,
   context: MutationContext,
   input: { reason: string },
   options: ConfiguracionServiceOptions = {},
 ): { ok: true } {
+  assertOnboardingAdmin(tx.connection, context);
   const reason = input.reason?.trim();
   if (!reason) {
     throw new ConfiguracionError("INVALID_INPUT", "El motivo del modo sin impresoras es obligatorio.");
   }
+  const stored = readOnboardingSettings(tx.connection);
+  if (stored.completed_at !== null) {
+    throw new ConfiguracionError(
+      "CONFLICT",
+      "El onboarding ya fue completado; la sección está en modo consulta.",
+    );
+  }
   setSetting(
     tx,
-    {
-      ...context,
-      key: "onboarding.no_printer_mode",
-      category: "onboarding",
-      value: true,
-    },
+    { ...context, key: "onboarding.no_printer_mode", category: "onboarding", value: true },
     options,
   );
   auditFor(tx, context).record({
     module: "settings",
     entity: "onboarding",
     entityId: "no_printer_mode",
-    action: "enable_no_printer_mode",
+    action: "onboarding_bypass",
+    detail: "Modo Solo KDS aceptado por administrador.",
     reason,
-    newValue: { no_printer_mode: true },
+    newValue: { no_printer_mode: true, reason },
     commandId: context.commandId,
   });
-  const status = getOnboardingStatus(tx.connection);
-  const repo = new ConfiguracionRepo(tx.connection);
-  (options.events ?? new ConfiguracionEventEmitter()).onboardingStatusChanged({
-    ...eventEnvelope(context, repo),
-    checklist: status.checklist,
-  });
+  const live = evaluateOnboardingChecklist(tx.connection, stored.checklist);
+  if (live.every(item => item.completed)) {
+    finalizeOnboarding(tx, context, options);
+  } else {
+    const repo = new ConfiguracionRepo(tx.connection);
+    (options.events ?? new ConfiguracionEventEmitter()).onboardingStatusChanged({
+      ...eventEnvelope(context, repo),
+      checklist: live,
+    });
+  }
   return { ok: true };
 }

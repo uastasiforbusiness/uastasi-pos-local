@@ -24,6 +24,10 @@ function createClient(path = ":memory:"): PosDbClient {
     actorName: ADMIN.name,
     updatedAt: "2026-12-18T10:00:00.000Z",
   });
+  // Este archivo no prueba el bloqueo de onboarding; se libera la operación.
+  client.connection
+    .prepare("UPDATE settings SET value = ? WHERE key = 'onboarding.completed_at'")
+    .run(JSON.stringify("2026-12-18T10:00:00.000Z"));
   clients.push(client);
   return client;
 }

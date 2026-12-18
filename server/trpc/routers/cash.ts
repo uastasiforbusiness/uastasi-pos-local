@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { CASH_MOVEMENT_TYPES } from "../../../shared/types";
 import * as cajaService from "../../modules/caja/service";
+import * as configuracionService from "../../modules/configuracion/service";
 import * as respaldosService from "../../modules/respaldos/service";
 import { roleMutation, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
@@ -42,12 +43,14 @@ const shiftIdSchema = z.object({
 });
 
 export const cashRouter = router({
-  current: roleQuery(CASH_ROLES, emptySchema, ({ ctx }) =>
-    cajaService.getOpenShift(ctx.db.connection),
-  ),
+  current: roleQuery(CASH_ROLES, emptySchema, ({ ctx }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return cajaService.getOpenShift(ctx.db.connection);
+  }),
 
-  open: roleMutation(CASH_ROLES, openSchema, ({ ctx, input }) =>
-    runMutation(
+  open: roleMutation(CASH_ROLES, openSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return runMutation(
       ctx,
       input,
       { module: "caja", entity: "shift", entityId: input.commandId },
@@ -55,10 +58,11 @@ export const cashRouter = router({
         cajaService.openShift(tx, mutationContext(ctx, input.commandId), {
           openingFloatCents: input.openingFloatCents,
         }),
-    ),
-  ),
+    );
+  }),
 
   close: roleMutation(CASH_ROLES, closeSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
     const context = mutationContext(ctx, input.commandId);
     // F3-04: respaldo pre-cierre (estado previo al corte) fuera de la transacción.
     const openShift = cajaService.getOpenShift(ctx.db.connection);
@@ -95,8 +99,9 @@ export const cashRouter = router({
     return result;
   }),
 
-  addMovement: roleMutation(CASH_ROLES, movementSchema, ({ ctx, input }) =>
-    runMutation(
+  addMovement: roleMutation(CASH_ROLES, movementSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return runMutation(
       ctx,
       input,
       { module: "caja", entity: "cash_movement", entityId: input.commandId },
@@ -106,18 +111,23 @@ export const cashRouter = router({
           amountCents: input.amountCents,
           reason: input.reason,
         }),
-    ),
-  ),
+    );
+  }),
 
-  shifts: roleQuery(CASH_ROLES, shiftsSchema, ({ ctx, input }) =>
-    cajaService.listShifts(ctx.db.connection, input?.limit),
-  ),
+  shifts: roleQuery(CASH_ROLES, shiftsSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return cajaService.listShifts(ctx.db.connection, input?.limit);
+  }),
 
-  movements: roleQuery(CASH_ROLES, shiftIdSchema, ({ ctx, input }) =>
-    cajaService.listCashMovements(ctx.db.connection, input.shiftId),
-  ),
+  movements: roleQuery(CASH_ROLES, shiftIdSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return cajaService.listCashMovements(ctx.db.connection, input.shiftId);
+  }),
 
-  expected: roleQuery(CASH_ROLES, shiftIdSchema, ({ ctx, input }) => ({
-    expectedCents: cajaService.expectedCashCents(ctx.db.connection, input.shiftId),
-  })),
+  expected: roleQuery(CASH_ROLES, shiftIdSchema, ({ ctx, input }) => {
+    configuracionService.assertOnboardingComplete(ctx.db.connection);
+    return {
+      expectedCents: cajaService.expectedCashCents(ctx.db.connection, input.shiftId),
+    };
+  }),
 });

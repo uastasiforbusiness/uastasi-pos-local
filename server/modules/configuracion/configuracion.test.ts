@@ -158,6 +158,13 @@ describe("módulo Configuración (F2-06)", () => {
 
   it("emite settings:updated, featureFlags:updated, profile:changed y printers:updated", () => {
     const client = createClient();
+    // P-23: configurar impresoras de las estaciones activas antes de cambiar de perfil.
+    client.withTransaction(tx =>
+      createPrinter(tx, { ...CONTEXT, name: "Cocina", ipAddress: "192.168.1.51", station: "kitchen", codepage: "PC858" }),
+    );
+    client.withTransaction(tx =>
+      createPrinter(tx, { ...CONTEXT, name: "Barra", ipAddress: "192.168.1.52", station: "bar", codepage: "PC858" }),
+    );
     const events: ConfiguracionEvent[] = [];
     const emitter = new ConfiguracionEventEmitter(event => events.push(event));
 

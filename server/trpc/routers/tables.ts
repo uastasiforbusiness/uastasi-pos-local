@@ -4,6 +4,7 @@
  */
 
 import { z } from "zod";
+import * as configuracionService from "../../modules/configuracion/service";
 import * as mesasService from "../../modules/mesas/service";
 import { adminMutation, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
@@ -73,6 +74,7 @@ const tableMoveSchema = z.object({
 export const tablesRouter = router({
   zones: router({
     list: roleQuery(READ_ROLES, zonesListSchema, ({ ctx, input }) => {
+      configuracionService.assertOnboardingComplete(ctx.db.connection);
       const zones = mesasService.listZones(ctx.db.connection);
       return input?.profileId
         ? zones.filter(zone => zone.profileId === input.profileId)
@@ -125,12 +127,13 @@ export const tablesRouter = router({
   }),
 
   tables: router({
-    list: roleQuery(READ_ROLES, tablesListSchema, ({ ctx, input }) =>
-      mesasService.listTables(ctx.db.connection, {
+    list: roleQuery(READ_ROLES, tablesListSchema, ({ ctx, input }) => {
+      configuracionService.assertOnboardingComplete(ctx.db.connection);
+      return mesasService.listTables(ctx.db.connection, {
         zoneId: input?.zoneId,
         activeOnly: input?.activeOnly,
-      }),
-    ),
+      });
+    }),
 
     create: adminMutation(tableCreateSchema, ({ ctx, input }) =>
       runMutation(

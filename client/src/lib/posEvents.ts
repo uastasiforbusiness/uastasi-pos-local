@@ -33,6 +33,7 @@ export const POS_INCREMENTAL_EVENTS = [
   "tables:updated",
   "employees:updated",
   "onboarding:statusChanged",
+  "onboarding:completed",
   "backup:completed",
   "restore:completed",
   "audit:fraudAlert",

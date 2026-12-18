@@ -8,6 +8,7 @@ import {
 import { DEFAULT_SETTINGS } from "../../../shared/settings";
 import {
   ConfiguracionError,
+  createPrinter,
   getActiveProfile,
   getBusinessInfo,
   getSetting,
@@ -209,18 +210,23 @@ describe("configuración base (F0-07)", () => {
 
   it("mantiene un solo perfil activo y audita el cambio", () => {
     const client = createClient();
+    // P-23: perfil bar con barra activa exige impresora de barra.
+    client.withTransaction(tx =>
+      createPrinter(tx, { ...CONTEXT, name: "Barra", ipAddress: "192.168.1.52", station: "bar", codepage: "PC858" }),
+    );
 
+    const baseline = auditCount(client);
     client.withTransaction(tx => setActiveProfile(tx, { ...CONTEXT, profileId: "bar" }));
 
     expect(getActiveProfile(client.connection)?.id).toBe("bar");
     expect(listBusinessProfiles(client.connection).filter(profile => profile.active)).toHaveLength(
       1,
     );
-    expect(auditCount(client)).toBe(1);
+    expect(auditCount(client)).toBe(baseline + 1);
 
     // Mismo perfil: no-op, sin auditoría adicional.
     client.withTransaction(tx => setActiveProfile(tx, { ...CONTEXT, profileId: "bar" }));
-    expect(auditCount(client)).toBe(1);
+    expect(auditCount(client)).toBe(baseline + 1);
   });
 
   it("rechaza activar un perfil inexistente", () => {

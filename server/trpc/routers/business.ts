@@ -77,6 +77,10 @@ const onboardingNoPrinterSchema = z.object({
   reason: z.string().trim().min(1, "El motivo es obligatorio."),
 });
 
+const onboardingCompleteSchema = z.object({
+  commandId: commandIdSchema,
+});
+
 export const businessRouter = router({
   get: adminQuery(emptySchema, ({ ctx }) =>
     configuracionService.getBusinessInfo(ctx.db.connection),
@@ -163,8 +167,22 @@ export const businessRouter = router({
 
   onboarding: router({
     status: adminQuery(emptySchema, ({ ctx }) =>
-      configuracionService.listOnboardingChecklist(ctx.db.connection),
+      configuracionService.getOnboardingStatus(ctx.db.connection),
     ),
+
+    complete: adminMutation(onboardingCompleteSchema, ({ ctx, input }) => {
+      const status = runMutation(
+        ctx,
+        input,
+        { module: "settings", entity: "onboarding", entityId: "complete" },
+        tx =>
+          configuracionService.completeOnboarding(
+            tx,
+            mutationContext(ctx, input.commandId),
+          ),
+      );
+      return { ok: true as const, status };
+    }),
 
     completeStep: adminMutation(onboardingStepSchema, ({ ctx, input }) => {
       runMutation(

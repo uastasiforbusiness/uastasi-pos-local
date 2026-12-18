@@ -88,6 +88,21 @@ describe("routers tRPC administrativos (F2-10)", () => {
     expect(updated).toMatchObject({ name: "La Recaída Bar", ivaRate: 8 });
 
     expect((await caller.business.profile.list()).length).toBe(4);
+    // P-23: bar y cocina requieren impresora antes de activar el perfil/flag.
+    await caller.printers.create({
+      commandId: "cmd-print-bar",
+      name: "Barra",
+      ipAddress: "192.168.1.52",
+      station: "bar",
+      codepage: "PC858",
+    });
+    await caller.printers.create({
+      commandId: "cmd-print-kitchen",
+      name: "Cocina",
+      ipAddress: "192.168.1.53",
+      station: "kitchen",
+      codepage: "PC858",
+    });
     await caller.business.profile.set({ commandId: "cmd-profile-1", profileId: "bar" });
     expect((await caller.business.profile.list()).find(profile => profile.active)?.id).toBe("bar");
 
@@ -112,11 +127,13 @@ describe("routers tRPC administrativos (F2-10)", () => {
       }),
     ).toMatchObject({ valid: false });
 
-    expect(await caller.business.onboarding.status()).toEqual([]);
+    const onboarding = await caller.business.onboarding.status();
+    expect(onboarding).toMatchObject({ completed: false, readOnly: false, noPrinterMode: false });
+    expect(onboarding.checklist).toHaveLength(7);
     await caller.business.onboarding.completeStep({ commandId: "cmd-step-1", stepId: 1 });
-    expect(await caller.business.onboarding.status()).toEqual([
-      expect.objectContaining({ stepId: 1, completed: true }),
-    ]);
+    const afterStep = await caller.business.onboarding.status();
+    expect(afterStep.checklist[0]).toMatchObject({ stepId: 1, completed: true });
+    expect(afterStep.completed).toBe(false);
     await caller.business.onboarding.enableNoPrinterMode({
       commandId: "cmd-no-printer",
       reason: "Contingencia sin impresora",

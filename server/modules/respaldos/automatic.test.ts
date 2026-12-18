@@ -79,6 +79,10 @@ function createFileClient() {
   const client = openDatabase(dbPath);
   applyCoreSchema(client.connection);
   initializeConfiguration(client, CONFIG_CONTEXT);
+  // Este archivo prueba respaldos; se libera la operación sin onboarding.
+  client.connection
+    .prepare("UPDATE settings SET value = ? WHERE key = 'onboarding.completed_at'")
+    .run(JSON.stringify("2026-12-18T10:00:00.000Z"));
   clients.push(client);
   return {
     directory,

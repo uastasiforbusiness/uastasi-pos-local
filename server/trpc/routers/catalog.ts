@@ -6,6 +6,7 @@
 import { z } from "zod";
 import { STATIONS } from "../../../shared/types";
 import * as catalogoService from "../../modules/catalogo/service";
+import * as configuracionService from "../../modules/configuracion/service";
 import * as inventarioService from "../../modules/inventario/service";
 import { adminMutation, adminQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
@@ -257,6 +258,7 @@ export const catalogRouter = router({
     }),
 
     adjustStock: adminMutation(adjustStockSchema, ({ ctx, input }) => {
+      configuracionService.assertOnboardingComplete(ctx.db.connection);
       const result = runMutation(
         ctx,
         input,
