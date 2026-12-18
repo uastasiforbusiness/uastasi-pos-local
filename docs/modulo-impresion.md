@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-impresion.md` |
-| **Versión** | 1.0 — Aprobado para F1 |
+| **Versión** | 1.1 — Aprobado para F1 |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Documento padre** | `docs/reglas.md` v1.2 (§6.13, RN-IMP-01..13, RT-15) |
 | **Documentos relacionados** | `docs/modulo-configuracion.md` v1.1 (§8.7) · `docs/esquema-v2.md` |
@@ -113,6 +113,7 @@ CREATE INDEX idx_print_jobs_printer ON print_jobs(printer_id, status);
 **Reglas de datos:**
 - `payload_json` guarda los bytes ya renderizados (`bytesBase64`) y una vista de texto (`textPreview`) para depuración/UI. Si cambia el `codepage` de la impresora, los jobs ya encolados conservan los bytes originales.
 - La llave idempotente es `(command_id, printer_id, document_type)` (`RN-IMP-02`): un mismo comando puede imprimir en cocina, barra y expo.
+- Fallback KDS (F3-03): si la estación está offline, Comandas reutiliza `enqueueOrderDelta` con la misma llave `(command_id, printer_id, 'order_delta')` que el ticket normal; si ese job ya existe no se duplica. Sin impresora configurada no se encola nada y el aviso a Caja lleva `fallbackStatus='missing_printer'` (`MISSING_PRINTER`), sin bloquear la comanda (`RN-KDS-08`).
 - `document_id`: `order.id` para `order_delta`/`void_ticket`/`expo_ticket`, `sale.id` para `sale_ticket`, `delivery.id` para `delivery_ticket`, `'test'` para `test_print`.
 - `test_print` usa `command_id` único por prueba (UUID) para permitir repetir pruebas.
 

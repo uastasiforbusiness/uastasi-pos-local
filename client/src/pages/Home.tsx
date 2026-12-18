@@ -10,7 +10,7 @@ import {
   UsersRound,
   WalletCards,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import LoginScreen from "@/components/pos/LoginScreen";
 import PosShellLayout, { type ShellNavItem } from "@/components/pos/PosShellLayout";
 import { usePosSession, type PosSession } from "@/hooks/usePosSession";
@@ -47,9 +47,13 @@ const NAV_ICONS: Record<PosViewKey, ShellNavItem["icon"]> = {
 };
 
 export default function Home() {
-  const { session, snapshot, connected, sessionMessage, login, logout, refreshSnapshot } =
+  const { session, snapshot, connected, sessionMessage, kdsFallbackNotice, login, logout, refreshSnapshot } =
     usePosSession();
   const { toast, notify } = usePosToast();
+
+  useEffect(() => {
+    if (kdsFallbackNotice) notify(kdsFallbackNotice.message);
+  }, [kdsFallbackNotice, notify]);
   const [view, setView] = useState<PosViewKey>("pos");
   const [menuOpen, setMenuOpen] = useState(false);
   const [posTableId, setPosTableId] = useState<string | null>(null);

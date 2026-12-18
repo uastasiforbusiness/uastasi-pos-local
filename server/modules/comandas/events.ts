@@ -11,6 +11,7 @@ import type { EventEnvelope, OrderOrigin, OrderStatus, Station } from "../../../
 export const ComandasEvents = {
   OrderCreated: "order:created",
   OrderStatusChanged: "order:statusChanged",
+  KdsFallbackActivated: "kds:fallback_activated",
 } as const;
 
 /** Ítem mínimo para KDS/impresión: sin precios ni costos. */
@@ -42,9 +43,23 @@ export type OrderStatusChangedPayload = EventEnvelope & {
   previousStatus: OrderStatus;
 };
 
+export type KdsFallbackActivatedPayload = EventEnvelope & {
+  orderId: string;
+  groupId: string;
+  station: Station;
+  stationId: Station;
+  station_id: Station;
+  thresholdSeconds: number;
+  fallbackStatus: "queued" | "missing_printer";
+  printerId?: string;
+  jobId?: string;
+  error?: string;
+};
+
 export type ComandasEvent =
   | { type: typeof ComandasEvents.OrderCreated; payload: OrderCreatedPayload }
-  | { type: typeof ComandasEvents.OrderStatusChanged; payload: OrderStatusChangedPayload };
+  | { type: typeof ComandasEvents.OrderStatusChanged; payload: OrderStatusChangedPayload }
+  | { type: typeof ComandasEvents.KdsFallbackActivated; payload: KdsFallbackActivatedPayload };
 
 export type ComandasEventListener = (event: ComandasEvent) => void;
 
@@ -58,5 +73,9 @@ export class ComandasEventEmitter {
 
   orderStatusChanged(payload: OrderStatusChangedPayload): void {
     this.listener?.({ type: ComandasEvents.OrderStatusChanged, payload });
+  }
+
+  kdsFallbackActivated(payload: KdsFallbackActivatedPayload): void {
+    this.listener?.({ type: ComandasEvents.KdsFallbackActivated, payload });
   }
 }

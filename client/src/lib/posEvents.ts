@@ -19,6 +19,7 @@ import type { PosSnapshot } from "./posSnapshot";
 export const POS_INCREMENTAL_EVENTS = [
   "order:created",
   "order:statusChanged",
+  "kds:fallback_activated",
   "delivery:updated",
   "sale:completed",
   "shift:closed",

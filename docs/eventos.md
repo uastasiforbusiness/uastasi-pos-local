@@ -1,6 +1,6 @@
 # Eventos de dominio y contratos Socket.io
 
-**Versión:** 1.0 · **Fecha:** 18 dic 2026
+**Versión:** 1.1 · **Fecha:** 18 dic 2026
 
 **Fuentes normativas:** `docs/reglas.md` §8 (contratos de eventos), §6.14 (tiempo real), §7 (permisos); `docs/esquema-v2.md` §4 (contratos Socket.io); `docs/contratos-modulos.md` (dependencias entre módulos).
 
@@ -14,7 +14,7 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 - **Entrega:** solo el gateway de Tiempo Real habla Socket.io. Los módulos emiten por `events.ts`; nunca importan `repo.ts` ajeno (`RT-11`, `RT-12`).
 - **Filtrado por rol:** el servidor valida el rol mínimo de §7 y filtra el payload (`RN-RT-03`). Cocina/Barra nunca recibe ventas, turnos, auditoría, movimientos de caja ni empleados.
 - **Reconexión:** el cliente pide `state:request`; el servidor responde `state:snapshot` solo a ese socket. El watermark `kds:ack { screenId, lastSeq }` se persiste en `kds_acks`; el cliente nunca lo guarda (`RT-01`).
-- **Comandos cliente→server** (`order:create`, `order:status`, `kds:ack`, `cash:*`, `table:*`, `delivery:*`, `auth:*`) se documentan en `docs/esquema-v2.md` §4.2 y no son eventos de este catálogo.
+- **Comandos cliente→server** (`order:create`, `order:status`, `kds:ack`, `kds:heartbeat`, `cash:*`, `table:*`, `delivery:*`, `auth:*`) se documentan en `docs/esquema-v2.md` §4.2 y no son eventos de este catálogo.
 
 ## 2. Catálogo de eventos
 
@@ -22,6 +22,7 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 |---|---|---|---|---|
 | `order:created` | Comandas | `EventEnvelope & { orderId, groupId, station, origin, tableId?, tableName?, deliveryId?, customerName, items[{ productId, name, qty, note?, station }], note }` | KDS/Expo (Comandas), Caja, Mesero | `kitchen` (su estación), `cashier`, `waiter`, `admin` |
 | `order:statusChanged` | Comandas | `EventEnvelope & { orderId, station, status, previousStatus }` | Mesero, Caja, Delivery, KDS/Expo | `kitchen`, `cashier`, `waiter`, `courier` (sus pedidos), `admin` |
+| `kds:fallback_activated` | Comandas | `EventEnvelope & { orderId, groupId, station, stationId, station_id, thresholdSeconds, fallbackStatus: queued \| missing_printer, printerId?, jobId?, error? }` | Caja, Admin | `cashier`, `admin` |
 | `delivery:updated` | Delivery | `EventEnvelope & { deliveryId, status, courierId, paymentStatus }` | Delivery, Caja, Repartidor, Admin | `courier` (asignados), `cashier`, `admin` |
 | `sale:completed` | Ventas | `EventEnvelope & { saleId, folio, totalCents, subtotalCents, taxCents, paymentMethod, payments[{ method, amountCents, label? }], orderIds }` | Caja, Reportes, Admin | `cashier`, `admin` |
 | `shift:closed` | Caja | `EventEnvelope & { shiftId, expectedCents, countedCents, differenceCents }` | Caja, Admin | `cashier`, `admin` |
@@ -44,6 +45,7 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 
 - `order:created` no lleva precios ni costos: KDS e impresión de producción no los necesitan (`RN-IMP-03`). `items` ya viene dividido por estación con `groupId` común (`RN-KDS-01`).
 - `order:statusChanged` es la transición ya validada por la máquina de estados (`pending → preparing → ready → delivered`, o `cancelled` con motivo). `seq` es la marca de agua que consume KDS.
+- `kds:fallback_activated` avisa a Caja/Admin que la estación KDS está offline (umbral `kds.offline_threshold_seconds`, default 90 s) y la comanda se encoló en papel; `station_id` identifica la estación auditada. Con `fallbackStatus='missing_printer'` la comanda no se bloquea y el error `MISSING_PRINTER` queda en payload y auditoría.
 - `delivery:updated` solo publica pedidos asignados al repartidor cuando el rol es `courier` (`RN-DEL-02`).
 - `sale:completed` usa `folio` = `sales.code` (secuencia VTA) y el desglose de `sale_payments`; `mixed` se desglosa en aportaciones (`RN-PAG-01/02`).
 - `shift:closed` reporta el corte en centavos: `differenceCents = countedCents − expectedCents` (`RN-CAJ-03/04`).

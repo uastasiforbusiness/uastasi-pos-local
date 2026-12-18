@@ -1149,6 +1149,64 @@ export class LocalPosStore {
     return { orderIds, deliveryId: delivery?.id || null };
   }
 
+  /**
+   * F3-03: garantiza un `order_delta` de respaldo para la estación cuando su
+   * KDS está offline. Usa la misma llave idempotente que el ticket normal
+   * (`commandId` + impresora + `order_delta`), así que no duplica impresiones.
+   * Sin impresora configurada devuelve error claro sin bloquear la comanda.
+   */
+  ensureKdsFallbackPrint(order: Order, commandId?: string) {
+    const db = this.getDatabaseClient().connection;
+    const printerId = this.resolveRoute(db, order.station);
+    if (!printerId) {
+      return {
+        queued: false,
+        jobId: null as string | null,
+        printerId: null as string | null,
+        error: `MISSING_PRINTER: No hay impresora activa para la estación ${order.station}.`,
+      };
+    }
+    const fallbackCommandId = commandId?.trim() || `kds-fallback:${order.id}`;
+    const plan = this.orderPrintPlans([order], fallbackCommandId).find(
+      item => item.documentType === "order_delta",
+    );
+    if (!plan) {
+      return {
+        queued: false,
+        jobId: null as string | null,
+        printerId,
+        error: `MISSING_PRINTER: No se pudo construir el ticket de la estación ${order.station}.`,
+      };
+    }
+    const doc = plan.build(db);
+    if (!doc) {
+      return {
+        queued: false,
+        jobId: null as string | null,
+        printerId,
+        error: `MISSING_PRINTER: No se pudo construir el ticket de la estación ${order.station}.`,
+      };
+    }
+    let jobIds: string[] = [];
+    this.getDatabaseClient().withTransaction(tx => {
+      const service = this.printService ?? (this.printService = this.createPrintService(tx.connection));
+      jobIds = service.enqueueJobs(fallbackCommandId, [
+        {
+          printerId,
+          documentType: "order_delta",
+          documentId: order.id,
+          doc,
+          meta: { kdsFallback: true, station: order.station, station_id: order.station },
+        },
+      ]);
+    });
+    return {
+      queued: jobIds.length > 0,
+      jobId: jobIds[0] ?? null,
+      printerId,
+    };
+  }
+
   updateOrderStatus(employeeId: string, orderId: string, status: OrderStatus, commandId?: string) {
     const actor = this.hasRole(employeeId, ["admin", "kitchen"]);
     const order = this.data.orders.find(item => item.id === orderId);

@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.3 — Aprobado |
+| **Versión** | 1.4 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
 | **Documento padre** | `docs/reglas.md` v1.7 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
@@ -267,7 +267,7 @@ Configuración simple key-value tipada (propiedad de **Configuración**).
 CREATE TABLE settings (
   key          TEXT PRIMARY KEY,
   value        TEXT NOT NULL,          -- JSON serializado
-  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print')),
+  category     TEXT NOT NULL CHECK (category IN ('business','tax','session','security','cash','reports','backups','network','onboarding','migration','print','kds')),
   updated_by   TEXT NOT NULL,          -- employee id
   updated_at   TEXT NOT NULL           -- ISO-8601 UTC (RN-DAT-06)
 );
@@ -289,6 +289,7 @@ CREATE INDEX idx_settings_category ON settings(category);
 | `onboarding` | `onboarding.completed_at`, `onboarding.checklist`, `onboarding.no_printer_mode` | `OnboardingSettingsSchema` |
 | `migration` | `migration.v2_completed_at` | `MigrationSettingsSchema` |
 | `print` | `print.expo_always`, `print.packing_notes`, `print.beep`, `print.cut_mode` | `PrintSettingsSchema` (se añade en F1, ver `docs/modulo-impresion.md` §8) |
+| `kds` | `kds.offline_threshold_seconds` (default 90 s; rango 0–3600, F3-03) | `KdsSettingsSchema` |
 
 **Reglas:**
 

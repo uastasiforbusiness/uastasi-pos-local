@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.8 — Final |
+| **Versión** | 1.9 — Final |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -385,7 +385,7 @@ pending ──→ preparing ──→ ready ──→ delivered
 - **RN-KDS-05**: Temporizador por comanda y métricas de tiempo por estación (cuellos de botella) [5].
 - **RN-KDS-06**: Los ack del KDS son idempotentes con marca de agua de secuencia persistida por pantalla en `kds_acks(screen_id, last_seq, updated_at)`; un ack repetido o menor es no-op. Al reconectar, el cliente envía `state:request { lastSeq, screenId }` y el server responde snapshot actual + eventos de `event_outbox` con `seq > lastSeq` (nunca `seq ≤ ack`); así **no duplica ni pierde tickets** ✅.
 - **RN-KDS-07**: Course firing configurable antes del go-live; nunca todos los tiempos de una mesa disparados a la vez por defecto [5].
-- **RN-KDS-08**: Si una pantalla KDS cae, **fallback a impresión en papel** de esa estación (se resuelve con el módulo de impresión, F3).
+- **RN-KDS-08**: Si una pantalla KDS cae, **fallback a impresión en papel** de esa estación ✅. La presencia se detecta por conexión Socket.io de la estación y por el último heartbeat/ack en `kds_acks.updated_at` (filas `kds:station:<station>` y pantallas de la estación; `last_seq` no se altera). El umbral configurable es `settings` `kds.offline_threshold_seconds` (default seguro 90 s; rango 0–3600); sin heartbeat/ack reciente la estación está offline. La pantalla KDS envía `kds:heartbeat` cada 30 s y al conectar; caja recibe `kds:fallback_activated` con `station_id` y se audita. Al crear comanda se encola `order_delta` con la llave idempotente `(command_id, printer_id, document_type)` de Impresión (no duplica el ticket normal F1-05). Sin impresora configurada la comanda **no se bloquea**: se emite/audita el aviso con `fallbackStatus='missing_printer'` y error `MISSING_PRINTER`.
 
 ### 6.5 Delivery / retiro / repartidor 🟡
 
@@ -569,6 +569,7 @@ Todo evento lleva `eventId`, `commandId`, `deviceId`, `actor`, `timestamp` y nú
 | `delivery:updated` | Caja/repartidor | Delivery, admin | `deliveryId`, `status`, `courierId` |
 | `sale:completed` | Caja | Admin, reportes | `saleId`, `folio`, `totalCents`, `payments` |
 | `shift:closed` | Caja | Admin | `shiftId`, `expectedCents`, `countedCents`, `differenceCents` |
+| `kds:fallback_activated` | Comandas | Caja, Admin | `orderId`, `groupId`, `station`, `station_id`, `thresholdSeconds`, `fallbackStatus`, `printerId?`, `jobId?`, `error?` |
 | `print:jobUpdated` | Worker impresión | Caja, Admin | `jobId`, `printerId`, `status`, `error` |
 | `printer:statusChanged` | Worker impresión | Caja, Admin | `printerId`, `status`, `error` |
 | `printers:updated` | Server | Caja, Admin | `printerId`, `action` |
@@ -591,7 +592,7 @@ Todo socket **DEBE** presentar un token de sesión válido en el handshake (`aut
 **Filtrado de payloads por rol (RN-RT-03):**
 - Cocina/Bar (`kitchen`): solo `order:created` de su estación, `order:statusChanged` de su estación, `featureFlags:updated`, `profile:changed`, `auth:expired`, `state:snapshot`. **Nunca** `sale:completed`, `shift:closed`, `audit:*`, `cash_*`, `employees:updated`.
 - Mesero (`waiter`): `order:created`, `order:statusChanged`, `tables:updated`, `featureFlags:updated`, `profile:changed`, `auth:expired`, `state:snapshot`.
-- Cajero (`cashier`): operación, `sale:completed`, `shift:closed`, `print:jobUpdated`, `printer:statusChanged`, `printers:updated`, `inventory:lowStock`, `settings:updated`, `featureFlags:updated`, `profile:changed`, `tables:updated`, `employees:updated`, `auth:expired`, `state:snapshot`.
+- Cajero (`cashier`): operación, `sale:completed`, `shift:closed`, `kds:fallback_activated`, `print:jobUpdated`, `printer:statusChanged`, `printers:updated`, `inventory:lowStock`, `settings:updated`, `featureFlags:updated`, `profile:changed`, `tables:updated`, `employees:updated`, `auth:expired`, `state:snapshot`.
 - Repartidor (`courier`): `delivery:updated` de pedidos asignados, `order:statusChanged` de sus pedidos, `auth:expired`, `state:snapshot` filtrado.
 - Admin: todos.
 
@@ -736,6 +737,7 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.6 | 18 dic 2026 | F2-18: `RN-CAJ-07` define la titularidad del turno (`shifts.opened_by`): solo el titular cierra su turno, Admin puede cerrar otro con excepción auditada `close_foreign`, y un turno legacy sin titular solo lo cierra Admin; nuevo código `SHIFT_NOT_OWNER` mapeado a `FORBIDDEN`; guard `canCloseShift` en `middlewares/permissions.ts` |
 | 1.7 | 18 dic 2026 | F3-01: `RN-SES-02/03` implementadas (idle por rol, job de expiración, `auth:expired reason='idle'` sin cerrar fichaje, persistencia en `sessions`); columna aditiva `sessions.revoked_reason` (`idle`/`logout`/`backup_restore`/`expired`); cierre de turno revoca sesiones del titular y cierra su fichaje; defaults incluyen Repartidor 10 min |
 | 1.8 | 18 dic 2026 | F3-02: `RN-KDS-06` implementada: `kds_acks` persiste watermark por pantalla, `kds:ack { screenId, lastSeq }` idempotente/no-op si retrocede, `event_outbox` almacena eventos con `seq` global y `state:request { lastSeq?, screenId? }` entrega snapshot + replay `seq > lastSeq` (nunca `seq ≤ ack`, filtrado por rol/estación); `orders.status_seq` marca cambios de estado; cliente deduplica por `seq` |
+| 1.9 | 18 dic 2026 | F3-03: `RN-KDS-08` implementada: presencia KDS por heartbeat/ack en `kds_acks.updated_at` y sockets activos, `kds:heartbeat`, umbral `kds.offline_threshold_seconds` (default 90 s), fallback `order_delta` idempotente con aviso `kds:fallback_activated` a Caja/Admin, auditoría `kds:fallback_activated` con `station_id` y comportamiento `missing_printer` documentado |
 
 ---
 

@@ -28,8 +28,13 @@ import {
   filterEventForSession,
   nextEventSeq,
   ackKdsWatermark,
+  getKdsOfflineThresholdSeconds,
+  getKdsStationPresence,
   isSeqAckedForScreen,
+  markKdsStationsOffline,
+  recordKdsHeartbeat,
   recordOutboxEvent,
+  refreshKdsStations,
   replayEventsForSession,
   resolveReplayAfterSeq,
   type RealtimeEvent,
@@ -61,6 +66,7 @@ const CLIENT_EVENT_POLICY: Record<string, EventPolicy> = {
   "order:create": { permission: "pos", roles: ["admin", "cashier", "waiter"] },
   "order:status": { permission: "kds", roles: ["admin", "kitchen"] },
   "kds:ack": { permission: "kds", roles: ["admin", "kitchen"] },
+  "kds:heartbeat": { permission: "kds", roles: ["admin", "kitchen"] },
   "delivery:update": { permission: "delivery", roles: ["admin", "cashier", "courier"] },
   "table:transfer": { permission: "tables", roles: ["admin", "cashier", "waiter"] },
   "table:checkout": { permission: "cash", roles: ["admin", "cashier"] },
@@ -424,6 +430,88 @@ function emitLegacyOrderCreated(
   });
 }
 
+function activateLegacyKdsFallback(
+  context: PublishContext,
+  order: LegacyOrder,
+  commandId: string,
+): void {
+  const connection = context.store.getDatabaseClient().connection;
+  let presence: ReturnType<typeof getKdsStationPresence>;
+  try {
+    presence = getKdsStationPresence(connection, order.station);
+  } catch {
+    return;
+  }
+  if (presence.online) return;
+
+  let fallback: {
+    queued: boolean;
+    jobId: string | null;
+    printerId: string | null;
+    error?: string;
+  };
+  try {
+    fallback = context.store.ensureKdsFallbackPrint(order, commandId);
+  } catch (error) {
+    fallback = {
+      queued: false,
+      jobId: null,
+      printerId: null,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  }
+  const fallbackStatus = fallback.error ? "missing_printer" : "queued";
+
+  try {
+    createAuditService(connection, {
+      actorId: context.session.employee.id,
+      actorName: context.session.employee.name,
+      deviceId: socketDeviceId(context.socket),
+      ip: socketAddress(context.socket),
+    }).record({
+      module: "kds",
+      entity: "kds_fallback",
+      entityId: order.station,
+      action: "kds:fallback_activated",
+      detail: `kds:fallback_activated station_id=${order.station} order=${order.id} ${fallbackStatus}${
+        fallback.error ? `: ${fallback.error}` : ""
+      }`,
+      newValue: {
+        station: order.station,
+        stationId: order.station,
+        station_id: order.station,
+        orderId: order.id,
+        orderCode: order.code,
+        groupId: order.groupId,
+        printerId: fallback.printerId,
+        jobId: fallback.jobId,
+        thresholdSeconds: presence.thresholdSeconds,
+        lastSeenAt: presence.lastSeenAt,
+        fallbackStatus,
+        ...(fallback.error ? { error: fallback.error } : {}),
+      },
+      commandId,
+    });
+  } catch {
+    // La comanda ya quedó confirmada; un fallo de auditoría no la revierte.
+  }
+
+  publishDomainEvent(context, { commandId }, "kds:fallback_activated", {
+    orderId: order.id,
+    orderCode: order.code,
+    groupId: order.groupId,
+    station: order.station,
+    stationId: order.station,
+    station_id: order.station,
+    thresholdSeconds: presence.thresholdSeconds,
+    lastSeenAt: presence.lastSeenAt,
+    fallbackStatus,
+    printerId: fallback.printerId,
+    jobId: fallback.jobId,
+    ...(fallback.error ? { error: fallback.error } : {}),
+  });
+}
+
 function emitLegacyDeliveryUpdated(
   context: PublishContext,
   clientPayload: unknown,
@@ -583,6 +671,64 @@ export function registerPosSocket(
 ) {
   const nodeEnv = options.nodeEnv ?? process.env.NODE_ENV ?? "development";
   const allowedOrigins = options.allowedOrigins ?? resolveSocketAllowedOrigins({ nodeEnv });
+  const activeKdsSockets = new Map<Station, Set<string>>();
+
+  const kdsStationsForSocket = (socket: Socket): Station[] => {
+    const declared = socketStation(socket);
+    if (declared) return [declared];
+    const role =
+      (socket.data.actor as SocketActor | undefined)?.role ??
+      (socket.data.posSession as LocalSession | undefined)?.employee.role;
+    return role === "kitchen" ? ["kitchen", "bar"] : [];
+  };
+
+  const registerSocketKds = (socket: Socket): void => {
+    const stations = kdsStationsForSocket(socket);
+    if (stations.length === 0) return;
+    socket.data.kdsStations = stations;
+    for (const station of stations) {
+      const set = activeKdsSockets.get(station) ?? new Set<string>();
+      set.add(socket.id);
+      activeKdsSockets.set(station, set);
+    }
+    try {
+      refreshKdsStations(store.getDatabaseClient().connection, stations);
+    } catch {
+      // Si la base aún no está disponible, la presencia quedará offline.
+    }
+  };
+
+  const refreshSocketKds = (socket: Socket, requestedStation?: unknown): void => {
+    const stations: Station[] =
+      requestedStation === "kitchen" || requestedStation === "bar"
+        ? [requestedStation as Station]
+        : ((socket.data.kdsStations as Station[] | undefined) ?? []);
+    if (stations.length === 0) return;
+    try {
+      refreshKdsStations(store.getDatabaseClient().connection, stations);
+    } catch {
+      // Sin heartbeat persistido la estación se detecta offline.
+    }
+  };
+
+  const releaseSocketKds = (socket: Socket): void => {
+    const stations = (socket.data.kdsStations as Station[] | undefined) ?? [];
+    if (stations.length === 0) return;
+    try {
+      const connection = store.getDatabaseClient().connection;
+      for (const station of stations) {
+        const set = activeKdsSockets.get(station);
+        set?.delete(socket.id);
+        if (!set || set.size === 0) {
+          activeKdsSockets.delete(station);
+          markKdsStationsOffline(connection, [station]);
+        }
+      }
+    } catch {
+      // Base cerrada durante apagado/pruebas.
+    }
+    socket.data.kdsStations = [];
+  };
 
   // Middleware de handshake: primero origen permitido, luego token de sesión válido.
   io.use((socket, next) => {
@@ -660,6 +806,7 @@ export function registerPosSocket(
     }
     adjustConnectedSocketCount(1);
     store.setConnectedStations(io.sockets.sockets.size);
+    registerSocketKds(socket);
 
     // Cualquier evento entrante sin política se rechaza y se audita (F2-15/F2-08).
     socket.onAny((event: string, ...args: unknown[]) => {
@@ -707,6 +854,7 @@ export function registerPosSocket(
       try {
         const session = authorizeSocketEvent(store, socket, TiempoRealEvents.StateRequest);
         const request = typeof payload === "function" ? {} : requestObject(payload);
+        refreshSocketKds(socket, request.station);
         emitStateSnapshot(store, socket, session, request);
         ack({ ok: true });
       } catch (error) {
@@ -736,7 +884,46 @@ export function registerPosSocket(
           ackKdsWatermark(tx.connection, { screenId, lastSeq }),
         );
         socket.data.screenId = screenId;
+        refreshSocketKds(socket, request.station);
         ack({ ok: true, data: { ackedSeq: result.ackedSeq } });
+      } catch (error) {
+        handleSocketFailure(socket, ack, error);
+      }
+    });
+
+    socket.on("kds:heartbeat", (payload: unknown, ackArg?: Ack) => {
+      const ack: Ack =
+        typeof payload === "function"
+          ? (payload as Ack)
+          : typeof ackArg === "function"
+            ? ackArg
+            : () => undefined;
+      try {
+        authorizeSocketEvent(store, socket, "kds:heartbeat");
+        const request = requestObject(payload);
+        const stations: Station[] =
+          request.station === "kitchen" || request.station === "bar"
+            ? [request.station as Station]
+            : ((socket.data.kdsStations as Station[] | undefined) ?? kdsStationsForSocket(socket));
+        const connection = store.getDatabaseClient().connection;
+        const explicitScreenId =
+          typeof request.screenId === "string" && request.screenId.trim()
+            ? request.screenId.trim()
+            : typeof socket.data.screenId === "string"
+              ? socket.data.screenId
+              : undefined;
+        const heartbeat = recordKdsHeartbeat(connection, {
+          screenId: explicitScreenId,
+          stations,
+        });
+        ack({
+          ok: true,
+          data: {
+            stations,
+            at: heartbeat.at,
+            thresholdSeconds: getKdsOfflineThresholdSeconds(connection),
+          },
+        });
       } catch (error) {
         handleSocketFailure(socket, ack, error);
       }
@@ -759,6 +946,7 @@ export function registerPosSocket(
     });
 
     socket.on("disconnect", () => {
+      releaseSocketKds(socket);
       adjustConnectedSocketCount(-1);
       store.setConnectedStations(io.sockets.sockets.size);
     });
@@ -766,7 +954,14 @@ export function registerPosSocket(
     const context = (session: LocalSession): PublishContext => ({ socket, store, io, session });
 
     bindAction<CreateOrderInput>(socket, "order:create", (payload, current) => {
-      const data = store.createOrder(current.employee.id, payload) as {
+      const basePayload =
+        payload && typeof payload === "object" ? payload : ({} as CreateOrderInput);
+      const commandId =
+        typeof basePayload.commandId === "string" && basePayload.commandId.trim()
+          ? basePayload.commandId.trim()
+          : randomUUID();
+      const requestPayload = { ...basePayload, commandId } as CreateOrderInput;
+      const data = store.createOrder(current.employee.id, requestPayload) as {
         orderIds: string[];
         deliveryId: string | null;
       };
@@ -775,7 +970,10 @@ export function registerPosSocket(
       const createdOrders = (state.orders as LegacyOrder[]).filter(order =>
         data.orderIds.includes(order.id),
       );
-      for (const order of createdOrders) emitLegacyOrderCreated(ctx, payload, order);
+      for (const order of createdOrders) {
+        emitLegacyOrderCreated(ctx, payload, order);
+        activateLegacyKdsFallback(ctx, order, commandId);
+      }
       const sale = (state.sales as LegacySale[]).find(item =>
         item.orderIds.some(orderId => data.orderIds.includes(orderId)),
       );

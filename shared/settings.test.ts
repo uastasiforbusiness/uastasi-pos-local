@@ -21,7 +21,7 @@ import {
 } from "./settings";
 
 describe("catálogo de categorías", () => {
-  it("expone las once categorías en el orden canónico", () => {
+  it("expone las doce categorías en el orden canónico", () => {
     expect([...SETTINGS_CATEGORIES]).toEqual([
       "business",
       "tax",
@@ -34,6 +34,7 @@ describe("catálogo de categorías", () => {
       "onboarding",
       "migration",
       "print",
+      "kds",
     ]);
     expect(SettingsCategorySchema.parse("tax")).toBe("tax");
     expect(SettingsCategorySchema.parse("migration")).toBe("migration");

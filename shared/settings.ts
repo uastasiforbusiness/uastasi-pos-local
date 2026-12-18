@@ -154,6 +154,13 @@ export const PrintSettingsSchema = z.object({
   cut_mode: z.enum(["partial", "full"]).default("partial"),
 });
 
+// --- Categoría `kds` -------------------------------------------------------
+
+export const KdsSettingsSchema = z.object({
+  /** Segundos sin heartbeat/ack tras los que una estación KDS se considera offline. */
+  offline_threshold_seconds: z.number().int().min(0).max(3600).default(90),
+});
+
 // --- Catálogo de categorías -------------------------------------------------
 
 export const SETTINGS_CATEGORIES = [
@@ -168,6 +175,7 @@ export const SETTINGS_CATEGORIES = [
   "onboarding",
   "migration",
   "print",
+  "kds",
 ] as const;
 
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
@@ -185,6 +193,7 @@ export const SETTINGS_SCHEMAS = {
   onboarding: OnboardingSettingsSchema,
   migration: MigrationSettingsSchema,
   print: PrintSettingsSchema,
+  kds: KdsSettingsSchema,
 } as const;
 
 export type BusinessSettings = z.infer<typeof BusinessSettingsSchema>;
@@ -198,6 +207,7 @@ export type NetworkSettings = z.infer<typeof NetworkSettingsSchema>;
 export type OnboardingSettings = z.infer<typeof OnboardingSettingsSchema>;
 export type MigrationSettings = z.infer<typeof MigrationSettingsSchema>;
 export type PrintSettings = z.infer<typeof PrintSettingsSchema>;
+export type KdsSettings = z.infer<typeof KdsSettingsSchema>;
 
 export type SettingsByCategory = {
   business: BusinessSettings;
@@ -211,6 +221,7 @@ export type SettingsByCategory = {
   onboarding: OnboardingSettings;
   migration: MigrationSettings;
   print: PrintSettings;
+  kds: KdsSettings;
 };
 
 /** Defaults semilla de docs/esquema-v2.md §2 y docs/modulo-configuracion.md §8. */
@@ -226,6 +237,7 @@ export const DEFAULT_SETTINGS: SettingsByCategory = {
   onboarding: OnboardingSettingsSchema.parse({}),
   migration: MigrationSettingsSchema.parse({}),
   print: PrintSettingsSchema.parse({}),
+  kds: KdsSettingsSchema.parse({}),
 };
 
 /** Clave completa de la tabla `settings` (`category.field`). */

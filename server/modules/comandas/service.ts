@@ -26,9 +26,15 @@ import {
 } from "../../../shared/types";
 import { createAuditService } from "../auditoria/service";
 import { getProduct, resolveProductStation } from "../catalogo/service";
-import { getSetting } from "../configuracion/service";
+import {
+  ConfiguracionError,
+  getSetting,
+  resolvePrinterRoute,
+} from "../configuracion/service";
 import { createDelivery, syncDeliveryFromOrders } from "../delivery/service";
+import { enqueueOrderDelta, type OrderDeltaData } from "../impresion/service";
 import { consumeOrderStock, restoreOrderStock } from "../inventario/service";
+import { getKdsStationPresence } from "../tiempo-real/service";
 import { getTable, type TableEntry } from "../mesas/service";
 import type { VentasEventEmitter } from "../ventas/events";
 import { registerSale } from "../ventas/service";
@@ -190,6 +196,51 @@ function auditFor(tx: PosTransaction, context: ComandasMutationContext) {
     actorName: context.actorName,
     deviceId: context.deviceId,
   });
+}
+
+function stationPrinterId(db: SqliteDb, station: Station): string | null {
+  try {
+    return resolvePrinterRoute(db, {
+      categoryId: null,
+      categoryStation: station,
+    }).printerId;
+  } catch (error) {
+    if (error instanceof ConfiguracionError && error.code === "MISSING_PRINTER") return null;
+    throw error;
+  }
+}
+
+function hhmmOf(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return iso.slice(11, 16) || "--:--";
+  return `${String(parsed.getUTCHours()).padStart(2, "0")}:${String(parsed.getUTCMinutes()).padStart(2, "0")}`;
+}
+
+function orderDeltaDataFor(
+  order: Order,
+  context: ComandasMutationContext,
+): OrderDeltaData {
+  return {
+    station: order.station,
+    orderId: order.code,
+    ...(order.tableName ? { tableLabel: order.tableName } : {}),
+    waiterName: context.actorName,
+    sentAt: hhmmOf(order.createdAt),
+    sendNumber: 1,
+    items: order.items.map(item => ({
+      qty: item.qty,
+      name: item.name,
+      ...(item.note ? { note: item.note } : {}),
+    })),
+    ...(order.note ? { orderNote: order.note } : {}),
+    ...((order.origin === "delivery" || order.origin === "pickup") && {
+      channel: {
+        id: order.deliveryId ?? order.id,
+        customerName: order.customerName,
+        channel: order.origin,
+      },
+    }),
+  };
 }
 
 /* -------------------------------------------------------------------------- */
@@ -403,6 +454,9 @@ export function createOrder(
   });
 
   const events = options.events ?? new ComandasEventEmitter();
+  const timestamp = nowOf(context);
+  const printCommandId = context.commandId?.trim() || `order-group:${groupId}`;
+  const presenceByStation = new Map<Station, ReturnType<typeof getKdsStationPresence>>();
   for (const order of createdOrders) {
     events.orderCreated({
       ...envelope(context, repo.nextSequence("event")),
@@ -422,6 +476,93 @@ export function createOrder(
         station: item.station,
       })),
       note: order.note,
+    });
+
+    const printerId = stationPrinterId(db, order.station);
+    const delta = orderDeltaDataFor(order, context);
+    // Ticket normal de cocina/barra (F1-05): una sola impresión por comanda.
+    if (printerId) {
+      enqueueOrderDelta(
+        db,
+        { commandId: printCommandId, printerId, orderId: order.id, data: delta },
+        { clock: () => new Date(timestamp) },
+      );
+    }
+
+    let presence = presenceByStation.get(order.station);
+    if (!presence) {
+      presence = getKdsStationPresence(db, order.station, { now: timestamp });
+      presenceByStation.set(order.station, presence);
+    }
+    if (presence.online) continue;
+
+    // Fallback RN-KDS-08: reutiliza el job normal/idempotente y avisa a Caja.
+    let fallbackStatus: "queued" | "missing_printer" = "queued";
+    let fallbackJobId: string | undefined;
+    let fallbackError: string | undefined;
+    if (!printerId) {
+      fallbackStatus = "missing_printer";
+      fallbackError = `MISSING_PRINTER: No hay impresora activa para la estación ${order.station}.`;
+    } else {
+      try {
+        const [jobId] = enqueueOrderDelta(
+          db,
+          {
+            commandId: printCommandId,
+            printerId,
+            orderId: order.id,
+            data: delta,
+            meta: { kdsFallback: true, station: order.station, station_id: order.station },
+          },
+          { clock: () => new Date(timestamp) },
+        );
+        fallbackJobId = jobId;
+      } catch (error) {
+        if (error instanceof ConfiguracionError && error.code === "MISSING_PRINTER") {
+          fallbackStatus = "missing_printer";
+          fallbackError = error.message;
+        } else {
+          throw error;
+        }
+      }
+    }
+
+    auditFor(tx, context).record({
+      module: "kds",
+      entity: "kds_fallback",
+      entityId: order.station,
+      action: "kds:fallback_activated",
+      detail: `kds:fallback_activated station_id=${order.station} order=${order.id} ${fallbackStatus}${
+        fallbackError ? `: ${fallbackError}` : ""
+      }`,
+      newValue: {
+        station: order.station,
+        stationId: order.station,
+        station_id: order.station,
+        orderId: order.id,
+        groupId: order.groupId,
+        printerId: printerId ?? null,
+        jobId: fallbackJobId ?? null,
+        thresholdSeconds: presence.thresholdSeconds,
+        lastSeenAt: presence.lastSeenAt,
+        fallbackStatus,
+        ...(fallbackError ? { error: fallbackError } : {}),
+      },
+      commandId: context.commandId ?? null,
+    });
+
+    events.kdsFallbackActivated({
+      ...envelope(context, repo.nextSequence("event")),
+      orderId: order.id,
+      groupId: order.groupId,
+      station: order.station,
+      stationId: order.station,
+      station_id: order.station,
+      thresholdSeconds: presence.thresholdSeconds,
+      fallbackStatus,
+      ...(printerId ? { printerId } : {}),
+      ...(fallbackJobId ? { jobId: fallbackJobId } : {}),
+      ...(fallbackError ? { error: fallbackError } : {}),
     });
   }
 

@@ -17,9 +17,10 @@ import { encodeDocument, columnsForWidth, docToText } from "./escpos/encoder";
 import { drawerPulse, init } from "./escpos/commands";
 import { PrintEvents } from "./events";
 import { PrinterHealthMonitor } from "./health";
-import type { Clock, PrintJobsRepo } from "./repo";
+import { PrintJobsRepo, type Clock } from "./repo";
 import { PRINT_JOBS_DDL, PRINT_JOBS_INDEXES } from "./schema";
-import { renderTestPrint, type TestPrintData } from "./templates";
+import { render, renderTestPrint, type OrderDeltaData, type TestPrintData } from "./templates";
+export type { OrderDeltaData } from "./templates";
 import type {
   Codepage,
   DocumentType,
@@ -338,4 +339,47 @@ export function createPrintService(options: PrintServiceOptions): PrintService {
       options.worker?.stop();
     },
   };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Helpers públicos para Comandas (F1-05 / F3-03)                             */
+/* -------------------------------------------------------------------------- */
+
+export type OrderDeltaJobInput = {
+  commandId: string;
+  printerId: string;
+  orderId: string;
+  data: OrderDeltaData;
+  meta?: Record<string, unknown>;
+};
+
+/**
+ * Encola un `order_delta` ya ruteado por Comandas usando la API pública de
+ * Impresión. Mantiene la llave idempotente
+ * `(command_id, printer_id, document_type)`: el fallback KDS y el ticket
+ * normal de la misma comanda comparten job y no duplican impresiones.
+ */
+export function enqueueOrderDelta(
+  db: SqliteDb,
+  input: OrderDeltaJobInput,
+  options: { clock?: Clock } = {},
+): string[] {
+  ensurePrintJobsSchema(db);
+  const service = createPrintService({
+    repo: new PrintJobsRepo(
+      db as unknown as ConstructorParameters<typeof PrintJobsRepo>[0],
+      options.clock,
+    ),
+    printers: createSqlitePrinterRegistry(db),
+    clock: options.clock,
+  });
+  return service.enqueueJobs(input.commandId, [
+    {
+      printerId: input.printerId,
+      documentType: "order_delta",
+      documentId: input.orderId,
+      doc: render("order_delta", input.data),
+      ...(input.meta ? { meta: input.meta } : {}),
+    },
+  ]);
 }

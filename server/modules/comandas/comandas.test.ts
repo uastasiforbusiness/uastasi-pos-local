@@ -171,9 +171,18 @@ describe("módulo Comandas (F2-05)", () => {
     expect(getStock(client.connection, burger.id)).toBe(4);
     expect(getStock(client.connection, bun.id)).toBe(9);
 
-    expect(events).toHaveLength(2);
-    expect(events.every(event => event.type === "order:created")).toBe(true);
-    expect(Object.keys(events[0]!.payload.items[0]!)).not.toContain("unitPriceCents");
+    const createdEvents = events.filter(event => event.type === "order:created");
+    expect(createdEvents).toHaveLength(2);
+    expect(Object.keys(createdEvents[0]!.payload.items[0]!)).not.toContain("unitPriceCents");
+    // KDS sin heartbeat y sin impresora: se avisa fallback (RN-KDS-08) sin bloquear la comanda.
+    const fallbackEvents = events.filter(event => event.type === "kds:fallback_activated");
+    expect(fallbackEvents).toHaveLength(2);
+    expect(
+      fallbackEvents.every(
+        event =>
+          event.type === "kds:fallback_activated" && event.payload.fallbackStatus === "missing_printer",
+      ),
+    ).toBe(true);
   });
 
   it("incrementa status_seq en cada transición e impide transiciones inválidas", () => {

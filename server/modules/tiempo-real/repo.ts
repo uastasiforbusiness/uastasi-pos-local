@@ -39,6 +39,30 @@ export class TiempoRealRepo {
       .run(screenId, lastSeq, updatedAt);
   }
 
+  /** Refresca `updated_at` de una pantalla/estación sin tocar su watermark. */
+  touchKdsHeartbeat(screenId: string, updatedAt: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO kds_acks (screen_id, last_seq, updated_at)
+         VALUES (?, 0, ?)
+         ON CONFLICT(screen_id) DO UPDATE SET updated_at = excluded.updated_at`,
+      )
+      .run(screenId, updatedAt);
+  }
+
+  /** Marca ausencia de heartbeat sin borrar la fila (RT-06). */
+  markKdsHeartbeatStale(screenId: string, staleAt: string): void {
+    this.db
+      .prepare("UPDATE kds_acks SET updated_at = ? WHERE screen_id = ?")
+      .run(staleAt, screenId);
+  }
+
+  listKdsAcks(): KdsAckRow[] {
+    return this.db
+      .prepare("SELECT screen_id, last_seq, updated_at FROM kds_acks ORDER BY screen_id")
+      .all() as KdsAckRow[];
+  }
+
   insertOutboxEvent(row: EventOutboxRow): void {
     this.db
       .prepare(

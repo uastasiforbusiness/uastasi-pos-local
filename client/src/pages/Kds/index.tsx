@@ -4,7 +4,7 @@ import type { OrderStatus, Station } from "@shared/types";
 import { SectionIntro } from "@/components/pos/Primitives";
 import { newCommandId } from "@/lib/commandId";
 import { minutesSince } from "@/lib/posFormat";
-import { acknowledgeKds } from "@/lib/posSocket";
+import { acknowledgeKds, sendKdsHeartbeat } from "@/lib/posSocket";
 import { snapshotSettings, type PosSnapshot } from "@/lib/posSnapshot";
 import { trpc } from "@/lib/trpc";
 
@@ -44,6 +44,16 @@ export default function KdsView({
 
   useEffect(() => {
     const timer = window.setInterval(() => setClockTick(tick => tick + 1), 30_000);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Heartbeat explícito cada 30 s para que Caja sepa que esta estación sigue viva (F3-03).
+  useEffect(() => {
+    const beat = () => {
+      void sendKdsHeartbeat().catch(() => undefined);
+    };
+    beat();
+    const timer = window.setInterval(beat, 30_000);
     return () => window.clearInterval(timer);
   }, []);
 

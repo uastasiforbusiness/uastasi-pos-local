@@ -15,6 +15,7 @@
 
 import type { Role, Station } from "../../../shared/types";
 import type { SqliteDb } from "../../db/sqlite";
+import { getSetting } from "../configuracion/service";
 import type {
   RealtimeEvent,
   StateSnapshotPayload,
@@ -48,6 +49,7 @@ const ALL_ROLES: readonly Role[] = ["admin", "cashier", "waiter", "kitchen", "co
 export const REALTIME_EVENT_POLICY: Readonly<Record<string, readonly Role[]>> = {
   "order:created": ["admin", "cashier", "waiter", "kitchen"],
   "order:statusChanged": ["admin", "cashier", "waiter", "kitchen", "courier"],
+  "kds:fallback_activated": ["admin", "cashier"],
   "delivery:updated": ["admin", "cashier", "courier"],
   "sale:completed": ["admin", "cashier"],
   "shift:closed": ["admin", "cashier"],
@@ -486,4 +488,171 @@ export function replayEventsForSession(
     events.push(event);
   }
   return events;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Presencia KDS y fallback a papel (RN-KDS-08, F3-03)                        */
+/* -------------------------------------------------------------------------- */
+
+export const KDS_OFFLINE_THRESHOLD_SETTING_KEY = "kds.offline_threshold_seconds";
+export const DEFAULT_KDS_OFFLINE_THRESHOLD_SECONDS = 90;
+export const KDS_HEARTBEAT_STALE_AT = "1970-01-01T00:00:00.000Z";
+
+export type KdsStationPresence = {
+  station: Station;
+  online: boolean;
+  thresholdSeconds: number;
+  lastSeenAt: string | null;
+};
+
+/** Clave de presencia de estación en `kds_acks` (separada del watermark por pantalla). */
+export function kdsStationScreenId(station: Station): string {
+  return `kds:station:${station}`;
+}
+
+export function normalizeKdsThresholdSeconds(value: unknown): number {
+  const parsed = typeof value === "string" ? Number(value) : value;
+  if (typeof parsed !== "number" || !Number.isFinite(parsed) || parsed < 0) {
+    return DEFAULT_KDS_OFFLINE_THRESHOLD_SECONDS;
+  }
+  return Math.min(3600, Math.floor(parsed));
+}
+
+/** Umbral configurable en `settings`; default seguro 90 s. */
+export function getKdsOfflineThresholdSeconds(db: SqliteDb): number {
+  try {
+    const setting = getSetting(db, KDS_OFFLINE_THRESHOLD_SETTING_KEY);
+    return setting ? normalizeKdsThresholdSeconds(setting.value) : DEFAULT_KDS_OFFLINE_THRESHOLD_SECONDS;
+  } catch {
+    return DEFAULT_KDS_OFFLINE_THRESHOLD_SECONDS;
+  }
+}
+
+function stationTokens(station: Station): string[] {
+  return station === "kitchen" ? ["kitchen", "cocina"] : ["bar", "barra"];
+}
+
+/**
+ * Una fila de `kds_acks` identifica la estación si incluye su token
+ * (`kitchen`/`cocina`, `bar`/`barra`). Una pantalla sin estación declarada
+ * cubre ambas estaciones (rol kitchen sin filtro de estación).
+ */
+function screenMatchesStation(screenId: string, station: Station): boolean {
+  const normalized = screenId.toLowerCase();
+  const own = stationTokens(station);
+  const other = stationTokens(station === "kitchen" ? "bar" : "kitchen");
+  if (own.some(token => normalized.includes(token))) return true;
+  if (other.some(token => normalized.includes(token))) return false;
+  return true;
+}
+
+/**
+ * Registra heartbeat de una pantalla y/o estaciones en `kds_acks.updated_at`.
+ * No modifica `last_seq` (el watermark F3-02 permanece intacto).
+ */
+export function recordKdsHeartbeat(
+  db: SqliteDb,
+  input: { screenId?: string; stations?: readonly Station[]; station?: Station; at?: string } = {},
+): { at: string; screenIds: string[] } {
+  const at = input.at ?? new Date().toISOString();
+  const repo = new TiempoRealRepo(db);
+  const screenIds: string[] = [];
+  const stations =
+    input.stations ??
+    (input.station ? [input.station] : ([] as readonly Station[]));
+  if (typeof input.screenId === "string" && input.screenId.trim()) {
+    const screenId = input.screenId.trim();
+    repo.touchKdsHeartbeat(screenId, at);
+    screenIds.push(screenId);
+  }
+  for (const station of stations) {
+    const stationKey = kdsStationScreenId(station);
+    repo.touchKdsHeartbeat(stationKey, at);
+    screenIds.push(stationKey);
+  }
+  return { at, screenIds };
+}
+
+/** Refresca una o varias estaciones (conexión KDS, heartbeat, ack o snapshot). */
+export function refreshKdsStations(
+  db: SqliteDb,
+  stations: readonly Station[],
+  atIso: string = new Date().toISOString(),
+): void {
+  if (stations.length === 0) return;
+  const repo = new TiempoRealRepo(db);
+  for (const station of stations) {
+    repo.touchKdsHeartbeat(kdsStationScreenId(station), atIso);
+  }
+}
+
+/** Marca la estación sin heartbeat reciente al cerrarse el último socket KDS. */
+export function markKdsStationsOffline(
+  db: SqliteDb,
+  stations: readonly Station[],
+  staleAt: string = KDS_HEARTBEAT_STALE_AT,
+): void {
+  if (stations.length === 0) return;
+  const repo = new TiempoRealRepo(db);
+  const matching = new Set<string>();
+  for (const station of stations) {
+    matching.add(kdsStationScreenId(station));
+  }
+  for (const row of repo.listKdsAcks()) {
+    if (stations.some(station => screenMatchesStation(row.screen_id, station))) {
+      matching.add(row.screen_id);
+    }
+  }
+  for (const screenId of Array.from(matching)) {
+    repo.markKdsHeartbeatStale(screenId, staleAt);
+  }
+}
+
+/**
+ * Presencia por estación: online solo si existe una fila de `kds_acks`
+ * (heartbeat/ack de pantalla o estación) con `updated_at` dentro del umbral.
+ * Sin filas recientes (incluida la ausencia total) la estación está offline.
+ */
+export function getKdsStationPresence(
+  db: SqliteDb,
+  station: Station,
+  options: { now?: string | Date; thresholdSeconds?: number } = {},
+): KdsStationPresence {
+  const nowMs =
+    options.now instanceof Date
+      ? options.now.getTime()
+      : typeof options.now === "string"
+        ? Date.parse(options.now)
+        : Date.now();
+  const effectiveNow = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const thresholdSeconds =
+    options.thresholdSeconds === undefined
+      ? getKdsOfflineThresholdSeconds(db)
+      : normalizeKdsThresholdSeconds(options.thresholdSeconds);
+  const cutoff = effectiveNow - thresholdSeconds * 1000;
+  let lastSeenAt: string | null = null;
+  let lastSeenMs = Number.NEGATIVE_INFINITY;
+  for (const row of new TiempoRealRepo(db).listKdsAcks()) {
+    if (!screenMatchesStation(row.screen_id, station)) continue;
+    const seenMs = Date.parse(row.updated_at);
+    if (!Number.isFinite(seenMs)) continue;
+    if (seenMs > lastSeenMs) {
+      lastSeenMs = seenMs;
+      lastSeenAt = row.updated_at;
+    }
+  }
+  return {
+    station,
+    online: lastSeenAt !== null && lastSeenMs >= cutoff,
+    thresholdSeconds,
+    lastSeenAt,
+  };
+}
+
+export function isKdsStationOnline(
+  db: SqliteDb,
+  station: Station,
+  options: { now?: string | Date; thresholdSeconds?: number } = {},
+): boolean {
+  return getKdsStationPresence(db, station, options).online;
 }

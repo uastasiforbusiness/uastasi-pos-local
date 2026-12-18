@@ -8,6 +8,8 @@
 import type { SqliteDb } from "../../db/sqlite";
 import {
   CONFIGURACION_DDL,
+  SETTINGS_DDL,
+  SETTINGS_INDEXES,
   type BusinessProfileRow,
   type FeatureFlagDbRow,
   type PrinterRouteRow,
@@ -27,6 +29,21 @@ export class ConfiguracionRepo {
 
   ensureSchema(): void {
     for (const statement of CONFIGURACION_DDL) this.db.exec(statement);
+    // Migración aditiva del CHECK de categorías para bases v2 previas a F3-03:
+    // agrega `kds` conservando todos los settings existentes.
+    const table = this.db
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'settings'")
+      .get() as { sql?: string } | undefined;
+    if (table?.sql && !table.sql.includes("'kds'")) {
+      this.db.exec("ALTER TABLE settings RENAME TO settings_legacy_v1");
+      this.db.exec(SETTINGS_DDL);
+      this.db.exec(
+        `INSERT INTO settings (key, value, category, updated_by, updated_at)
+         SELECT key, value, category, updated_by, updated_at FROM settings_legacy_v1`,
+      );
+      this.db.exec("DROP TABLE settings_legacy_v1");
+      for (const statement of SETTINGS_INDEXES) this.db.exec(statement);
+    }
   }
 
   getSetting(key: string): SettingRow | undefined {

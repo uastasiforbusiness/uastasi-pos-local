@@ -67,6 +67,10 @@ export function usePosSession() {
   const [snapshot, setSnapshot] = useState<PosSnapshot | null>(null);
   const [connected, setConnected] = useState(posSocket.connected);
   const [sessionMessage, setSessionMessage] = useState("");
+  const [kdsFallbackNotice, setKdsFallbackNotice] = useState<{
+    id: number;
+    message: string;
+  } | null>(null);
   const lastSeqRef = useRef(0);
   const snapshotTimerRef = useRef<number | null>(null);
   const utils = trpc.useUtils();
@@ -136,6 +140,20 @@ export function usePosSession() {
       // Dedupe por seq: un replay/reintento con seq ya procesado no duplica efectos.
       if (seq !== null && seq <= lastSeqRef.current) return;
       if (seq !== null) lastSeqRef.current = seq;
+      if (type === "kds:fallback_activated") {
+        const station =
+          typeof payload?.station === "string"
+            ? payload.station
+            : typeof payload?.station_id === "string"
+              ? payload.station_id
+              : "KDS";
+        const label = station === "bar" ? "Barra" : station === "kitchen" ? "Cocina" : station;
+        const message =
+          payload?.fallbackStatus === "missing_printer"
+            ? `KDS ${label} sin conexión y sin impresora configurada: la comanda quedó sin respaldo de papel.`
+            : `KDS ${label} sin conexión: comanda enviada a la impresora de la estación.`;
+        setKdsFallbackNotice({ id: seq ?? Date.now(), message });
+      }
       setSnapshot(current => applySnapshotEvent(current, event));
       void utils.invalidate();
       if (requiresSnapshotRefresh(event)) scheduleSnapshot();
@@ -189,6 +207,7 @@ export function usePosSession() {
     snapshot,
     connected,
     sessionMessage,
+    kdsFallbackNotice,
     login,
     logout,
     refreshSnapshot: requestSnapshot,

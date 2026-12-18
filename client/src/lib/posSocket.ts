@@ -70,6 +70,13 @@ export function acknowledgeKds(lastSeq: number): Promise<{ ackedSeq: number }> {
   return requestPos<{ ackedSeq: number }>("kds:ack", { screenId: deviceId, lastSeq });
 }
 
+/** Heartbeat explícito de la pantalla KDS (`kds:heartbeat`, F3-03). */
+export function sendKdsHeartbeat(): Promise<{ at: string; thresholdSeconds: number }> {
+  return requestPos<{ at: string; thresholdSeconds: number }>("kds:heartbeat", {
+    screenId: deviceId,
+  });
+}
+
 export function requestPos<T>(event: string, payload: unknown = {}): Promise<T> {
   const requestPayload = withCommandId(payload);
   return new Promise((resolve, reject) => {
