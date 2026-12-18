@@ -1,8 +1,32 @@
+import { randomUUID } from "node:crypto";
 import type { Server, Socket } from "socket.io";
-import type { LocalSession, Role } from "./store";
+import type {
+  CreateOrderInput,
+  Delivery as LegacyDelivery,
+  LocalSession,
+  Order as LegacyOrder,
+  OrderStatus,
+  PaymentAllocation,
+  PaymentMethod,
+  Product as LegacyProduct,
+  Role,
+  Sale as LegacySale,
+  Shift as LegacyShift,
+  Station,
+} from "./store";
 import { LocalPosStore } from "./store";
-import { projectStateForRole } from "./roleSnapshot";
+import { toCents } from "../../shared/money";
 import { createAuditService } from "../modules/auditoria/service";
+import { TiempoRealEvents } from "../modules/tiempo-real/events";
+import {
+  REALTIME_EVENT_POLICY,
+  buildRealtimeEvent,
+  buildStateSnapshot,
+  currentEventSeq,
+  filterEventForSession,
+  nextEventSeq,
+  type RealtimeEvent,
+} from "../modules/tiempo-real/service";
 import {
   handshakeOrigin,
   isOriginAllowed,
@@ -20,10 +44,10 @@ const ALL_ROLES: readonly Role[] = ["admin", "cashier", "waiter", "kitchen", "co
 type EventPolicy = { permission: string; roles: readonly Role[] };
 
 /**
- * Permisos mínimos por evento de Socket.io según `docs/reglas.md` §7.
+ * Permisos mínimos por evento cliente→server de Socket.io según `docs/reglas.md` §7.
  * El store sigue validando el dominio; aquí se corta antes de ejecutar y se audita.
  */
-export const SOCKET_EVENT_POLICY: Record<string, EventPolicy> = {
+const CLIENT_EVENT_POLICY: Record<string, EventPolicy> = {
   "state:request": { permission: "pos", roles: ALL_ROLES },
   "auth:resume": { permission: "pos", roles: ALL_ROLES },
   "auth:logout": { permission: "pos", roles: ALL_ROLES },
@@ -46,10 +70,42 @@ export const SOCKET_EVENT_POLICY: Record<string, EventPolicy> = {
   "backup:restore": { permission: "admin", roles: ["admin"] },
 };
 
+/**
+ * Política completa de Socket.io: comandos cliente→server (F2-15) + eventos
+ * incrementales server→client con sus roles autorizados (F2-08).
+ */
+export const SOCKET_EVENT_POLICY: Record<string, EventPolicy> = {
+  ...CLIENT_EVENT_POLICY,
+  ...Object.fromEntries(
+    Object.entries(REALTIME_EVENT_POLICY).map(([event, roles]) => [
+      event,
+      { permission: "stream", roles } satisfies EventPolicy,
+    ]),
+  ),
+};
+
 class SocketSessionExpiredError extends Error {}
 
 function socketAddress(socket: Socket) {
   return String(socket.handshake.address || "unknown");
+}
+
+function socketHeader(socket: Socket, name: string): string | undefined {
+  const auth = socket.handshake.auth as Record<string, unknown> | undefined;
+  const authValue = auth?.[name];
+  const raw = authValue ?? socket.handshake.headers?.[name.toLowerCase()];
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === "string" && value.trim() ? value.trim() : undefined;
+}
+
+function socketDeviceId(socket: Socket): string {
+  return socketHeader(socket, "deviceId") ?? socketHeader(socket, "x-device-id") ?? `socket:${socket.id}`;
+}
+
+/** Estación declarada opcionalmente por el handshake (`kitchen`/`bar`). */
+function socketStation(socket: Socket): Station | undefined {
+  const value = socketHeader(socket, "station") ?? socketHeader(socket, "x-station");
+  return value === "kitchen" || value === "bar" ? value : undefined;
 }
 
 type DeniedAuditInput = {
@@ -76,6 +132,30 @@ function auditSocketDenied(store: LocalPosStore, socket: Socket, input: DeniedAu
     });
   } catch {
     // El rechazo de seguridad nunca se enmascara por un fallo de auditoría.
+  }
+}
+
+function auditRealtimePolicyDenied(
+  store: LocalPosStore,
+  socket: Socket,
+  session: LocalSession | null,
+  eventType: string,
+): void {
+  try {
+    createAuditService(store.getDatabaseClient().connection, {
+      actorId: session?.employee.id ?? "system",
+      actorName: session?.employee.name ?? "Tiempo Real",
+      deviceId: socketDeviceId(socket),
+      ip: socketAddress(socket),
+    }).recordDenied({
+      module: "permission_denied",
+      entity: "socket_event",
+      entityId: eventType,
+      detail: `FORBIDDEN: Evento incremental sin política de visibilidad (${eventType}).`,
+      newValue: { role: session?.employee.role ?? null, event: eventType },
+    });
+  } catch {
+    // Un fallo de auditoría no debe tumbar el despacho de eventos.
   }
 }
 
@@ -116,11 +196,11 @@ function sessionFromSocket(store: LocalPosStore, socket: Socket): LocalSession {
 
 function authorizeSocketEvent(store: LocalPosStore, socket: Socket, event: string): LocalSession {
   const session = sessionFromSocket(store, socket);
-  const policy = SOCKET_EVENT_POLICY[event];
+  const policy = CLIENT_EVENT_POLICY[event];
   if (!policy) {
     auditSocketDenied(store, socket, {
-      actorId: "anonymous",
-      actorName: "Anónimo",
+      actorId: session.employee.id,
+      actorName: session.employee.name,
       entityId: event,
       detail: `FORBIDDEN: Evento sin política de permisos (${event}).`,
       newValue: { role: session.employee.role, action: event },
@@ -148,22 +228,142 @@ function handleSocketFailure(socket: Socket, ack: Ack, error: unknown): void {
   }
 }
 
-function broadcastState(io: Server, store: LocalPosStore) {
-  store.setConnectedStations(io.sockets.sockets.size);
-  // Un solo snapshot por broadcast; cada rol se proyecta una vez y se reutiliza entre estaciones.
-  const state = store.publicState();
-  const snapshots = new Map<string, Record<string, any>>();
+/* -------------------------------------------------------------------------- */
+/* Despacho de eventos incrementales por rol (F2-08)                          */
+/* -------------------------------------------------------------------------- */
+
+type PublishContext = {
+  socket: Socket;
+  store: LocalPosStore;
+  io: Server;
+  session: LocalSession;
+};
+
+/** Entrega un evento ya construido solo a las sesiones cuyo rol lo autoriza. */
+function dispatchRealtimeEvent(io: Server, event: RealtimeEvent): void {
   for (const station of Array.from(io.sockets.sockets.values())) {
     const session = station.data.posSession as LocalSession | null;
     if (!session) continue;
-    const cacheKey = session.employee.role === "courier" ? `courier:${session.employee.id}` : session.employee.role;
-    let snapshot = snapshots.get(cacheKey);
-    if (!snapshot) {
-      snapshot = projectStateForRole(state, session.employee.role, session.employee.id);
-      snapshots.set(cacheKey, snapshot);
+    if (
+      !filterEventForSession(
+        event,
+        { role: session.employee.role, employeeId: session.employee.id },
+        { station: socketStation(station) },
+      )
+    ) {
+      continue;
     }
-    station.emit("pos:state", snapshot);
+    station.emit(event.type, event.payload);
   }
+}
+
+/**
+ * Construye el sobre canónico `{ eventId, commandId, deviceId, actor,
+ * timestamp, seq, ...fields }`, valida la política de visibilidad y despacha
+ * por rol. Un evento sin política se deniega y se audita.
+ */
+function publishDomainEvent(
+  context: PublishContext,
+  clientPayload: unknown,
+  type: string,
+  fields: Record<string, unknown>,
+): RealtimeEvent | null {
+  const payloadObject =
+    typeof clientPayload === "object" && clientPayload !== null
+      ? (clientPayload as Record<string, unknown>)
+      : undefined;
+  const rawCommandId = payloadObject?.commandId;
+  const commandId =
+    typeof rawCommandId === "string" && rawCommandId.trim() ? rawCommandId.trim() : null;
+  const seq = nextEventSeq(context.store.getDatabaseClient().connection);
+  const payload: Record<string, unknown> = {
+    eventId: randomUUID(),
+    commandId,
+    deviceId: socketDeviceId(context.socket),
+    actor: context.session.employee.id,
+    timestamp: new Date().toISOString(),
+    seq,
+    ...fields,
+  };
+  const event = buildRealtimeEvent(type, payload);
+  if (!event) {
+    auditRealtimePolicyDenied(context.store, context.socket, context.session, type);
+    return null;
+  }
+  dispatchRealtimeEvent(context.io, event);
+  return event;
+}
+
+function emitLegacySaleCompleted(
+  context: PublishContext,
+  clientPayload: unknown,
+  sale: LegacySale,
+): void {
+  publishDomainEvent(context, clientPayload, "sale:completed", {
+    saleId: sale.id,
+    folio: sale.code,
+    totalCents: toCents(sale.total),
+    subtotalCents: toCents(sale.subtotal),
+    taxCents: toCents(sale.tax),
+    paymentMethod: sale.paymentMethod,
+    payments: sale.payments.map(payment => ({
+      method: payment.method,
+      amountCents: toCents(payment.amount),
+      ...(payment.label ? { label: payment.label } : {}),
+    })),
+    orderIds: sale.orderIds,
+  });
+}
+
+function emitLegacyOrderCreated(
+  context: PublishContext,
+  clientPayload: unknown,
+  order: LegacyOrder,
+): void {
+  publishDomainEvent(context, clientPayload, "order:created", {
+    orderId: order.id,
+    groupId: order.groupId,
+    station: order.station,
+    origin: order.origin,
+    ...(order.tableId ? { tableId: order.tableId } : {}),
+    ...(order.tableName ? { tableName: order.tableName } : {}),
+    ...(order.deliveryId ? { deliveryId: order.deliveryId } : {}),
+    customerName: order.customerName,
+    items: order.items.map(item => ({
+      productId: item.productId,
+      name: item.name,
+      qty: item.qty,
+      ...(item.note ? { note: item.note } : {}),
+      station: order.station,
+    })),
+    note: order.note,
+  });
+}
+
+function emitLegacyDeliveryUpdated(
+  context: PublishContext,
+  clientPayload: unknown,
+  delivery: LegacyDelivery,
+): void {
+  publishDomainEvent(context, clientPayload, "delivery:updated", {
+    deliveryId: delivery.id,
+    status: delivery.status,
+    courierId: delivery.courierId,
+    paymentStatus: delivery.paymentStatus,
+  });
+}
+
+/** `state:request` → `state:snapshot` filtrado por rol, solo a ese socket. */
+function emitStateSnapshot(store: LocalPosStore, socket: Socket, session: LocalSession): void {
+  const seq = currentEventSeq(store.getDatabaseClient().connection);
+  const snapshot = buildStateSnapshot(
+    store.publicState(),
+    session.employee.role,
+    session.employee.id,
+    seq,
+    { station: socketStation(socket) },
+  );
+  socket.emit(TiempoRealEvents.StateSnapshot, snapshot);
 }
 
 function clearStationSessions(io: Server) {
@@ -172,40 +372,35 @@ function clearStationSessions(io: Server) {
     station.data.actor = null;
     station.data.token = null;
     station.data.skipDisconnectBroadcast = true;
-    station.emit("auth:expired", { reason: "Se restauró un respaldo local. Inicia sesión nuevamente." });
+    station.emit("auth:expired", {
+      reason: "backup_restore",
+      message: "Se restauró un respaldo local. Inicia sesión nuevamente.",
+    });
     setImmediate(() => station.disconnect(true));
   }
 }
 
 /** `print:jobUpdated` y `printer:statusChanged` solo los ven Caja y Admin (`RN-RT-03`). */
-const PRINT_EVENT_ROLES = new Set(["cashier", "admin"]);
-
-function receivesPrintEvents(socket: Socket) {
-  const session = socket.data.posSession as LocalSession | null;
-  return Boolean(session && PRINT_EVENT_ROLES.has(session.employee.role));
-}
-
 function broadcastPrintEvents(io: Server, store: LocalPosStore) {
   store.setPrintEventListener(event => {
-    for (const station of Array.from(io.sockets.sockets.values())) {
-      if (!receivesPrintEvents(station)) continue;
-      station.emit(event.type, event.payload);
-    }
+    const seq = nextEventSeq(store.getDatabaseClient().connection);
+    const realtimeEvent = buildRealtimeEvent(event.type, { ...event.payload, seq });
+    if (!realtimeEvent) return;
+    dispatchRealtimeEvent(io, realtimeEvent);
   });
 }
 
-function bindAction(
+function bindAction<TPayload>(
   socket: Socket,
   event: string,
-  handler: (payload: any, session: LocalSession) => unknown,
+  handler: (payload: TPayload, session: LocalSession, socket: Socket) => unknown,
   store: LocalPosStore,
-  io: Server,
+  _io: Server,
 ) {
-  socket.on(event, (payload: any, ack: Ack = () => undefined) => {
+  socket.on(event, (payload: TPayload, ack: Ack = () => undefined) => {
     try {
       const session = authorizeSocketEvent(store, socket, event);
-      const data = handler(payload, session);
-      broadcastState(io, store);
+      const data = handler(payload, session, socket);
       ack({ ok: true, data });
     } catch (error) {
       handleSocketFailure(socket, ack, error);
@@ -280,7 +475,22 @@ export function registerPosSocket(
       return;
     }
     store.setConnectedStations(io.sockets.sockets.size);
-    broadcastState(io, store);
+
+    // Cualquier evento entrante sin política se rechaza y se audita (F2-15/F2-08).
+    socket.onAny((event: string, ...args: unknown[]) => {
+      if (Object.prototype.hasOwnProperty.call(CLIENT_EVENT_POLICY, event)) return;
+      const last = args[args.length - 1];
+      const ack: Ack | null = typeof last === "function" ? (last as Ack) : null;
+      const session = socket.data.posSession as LocalSession | null;
+      auditSocketDenied(store, socket, {
+        actorId: session?.employee.id ?? "anonymous",
+        actorName: session?.employee.name ?? "Anónimo",
+        entityId: event,
+        detail: `FORBIDDEN: Evento sin política de permisos (${event}).`,
+        newValue: { role: session?.employee.role ?? null, action: event },
+      });
+      ack?.({ ok: false, error: "No tienes permiso para esta operación." });
+    });
 
     socket.on("auth:resume", (payload: { token?: string }, ack: Ack = () => undefined) => {
       try {
@@ -296,19 +506,22 @@ export function registerPosSocket(
           throw new Error("La sesión local no pudo restaurarse.");
         }
         const session = authorizeSocketEvent(store, socket, "auth:resume");
-        socket.emit("pos:state", projectStateForRole(store.publicState(), session.employee.role, session.employee.id));
         ack({ ok: true, data: session });
       } catch (error) {
         handleSocketFailure(socket, ack, error);
       }
     });
 
-    socket.on("state:request", (...args: unknown[]) => {
-      const last = args[args.length - 1];
-      const ack: Ack = typeof last === "function" ? last as Ack : () => undefined;
+    socket.on(TiempoRealEvents.StateRequest, (payload: unknown, ackArg?: Ack) => {
+      const ack: Ack =
+        typeof payload === "function"
+          ? (payload as Ack)
+          : typeof ackArg === "function"
+            ? ackArg
+            : () => undefined;
       try {
-        const session = authorizeSocketEvent(store, socket, "state:request");
-        socket.emit("state:snapshot", projectStateForRole(store.publicState(), session.employee.role, session.employee.id));
+        const session = authorizeSocketEvent(store, socket, TiempoRealEvents.StateRequest);
+        emitStateSnapshot(store, socket, session);
         ack({ ok: true });
       } catch (error) {
         handleSocketFailure(socket, ack, error);
@@ -323,7 +536,7 @@ export function registerPosSocket(
         socket.data.actor = null;
         socket.data.token = null;
         socket.data.skipDisconnectBroadcast = true;
-        broadcastState(io, store);
+        store.setConnectedStations(io.sockets.sockets.size);
         ack({ ok: true });
         setImmediate(() => socket.disconnect(true));
       } catch (error) {
@@ -332,36 +545,212 @@ export function registerPosSocket(
     });
 
     socket.on("disconnect", () => {
-      // Logout/restore ya difundieron el estado; solo se actualiza el conteo de estaciones.
-      if (socket.data.skipDisconnectBroadcast) {
-        store.setConnectedStations(io.sockets.sockets.size);
-        return;
-      }
-      broadcastState(io, store);
+      store.setConnectedStations(io.sockets.sockets.size);
     });
 
-    bindAction(socket, "order:create", (payload, current) => store.createOrder(current.employee.id, payload), store, io);
-    bindAction(socket, "order:status", (payload, current) => store.updateOrderStatus(current.employee.id, payload.orderId, payload.status, payload.commandId), store, io);
-    bindAction(socket, "delivery:update", (payload, current) => store.updateDelivery(current.employee.id, payload.deliveryId, payload.update), store, io);
-    bindAction(socket, "table:checkout", (payload, current) => store.checkoutTable(current.employee.id, payload.tableId, payload.paymentMethod, payload.payments, payload.commandId), store, io);
-    bindAction(socket, "table:transfer", (payload, current) => store.transferTable(current.employee.id, payload.fromTableId, payload.toTableId), store, io);
-    bindAction(socket, "delivery:checkout", (payload, current) => store.checkoutDelivery(current.employee.id, payload.deliveryId, payload.paymentMethod, payload.payments, payload.commandId), store, io);
-    bindAction(socket, "cash:open", (payload, current) => store.openShift(current.employee.id, payload.openingFloat), store, io);
-    bindAction(socket, "cash:move", (payload, current) => store.addCashMovement(current.employee.id, payload), store, io);
-    bindAction(socket, "cash:close", (payload, current) => store.closeShift(current.employee.id, payload.countedCash), store, io);
-    bindAction(socket, "product:save", (payload, current) => store.saveProduct(current.employee.id, payload), store, io);
-    bindAction(socket, "recipe:save", (payload, current) => store.saveRecipe(current.employee.id, payload.productId, payload.recipe), store, io);
-    bindAction(socket, "inventory:adjust", (payload, current) => store.adjustInventory(current.employee.id, payload.productId, payload.update), store, io);
-    bindAction(socket, "employee:save", (payload, current) => store.saveEmployee(current.employee.id, payload), store, io);
-    bindAction(socket, "business:configure", (payload, current) => store.configureBusiness(current.employee.id, payload), store, io);
-    bindAction(socket, "setup:complete", (payload, current) => store.completeInitialSetup(current.employee.id, payload), store, io);
-    bindAction(socket, "backup:create", (_payload, current) => store.createBackup(current.employee.id), store, io);
+    const context = (session: LocalSession): PublishContext => ({ socket, store, io, session });
+
+    bindAction<CreateOrderInput>(socket, "order:create", (payload, current) => {
+      const data = store.createOrder(current.employee.id, payload) as {
+        orderIds: string[];
+        deliveryId: string | null;
+      };
+      const ctx = context(current);
+      const state = store.publicState();
+      const createdOrders = (state.orders as LegacyOrder[]).filter(order =>
+        data.orderIds.includes(order.id),
+      );
+      for (const order of createdOrders) emitLegacyOrderCreated(ctx, payload, order);
+      const sale = (state.sales as LegacySale[]).find(item =>
+        item.orderIds.some(orderId => data.orderIds.includes(orderId)),
+      );
+      if (sale) emitLegacySaleCompleted(ctx, payload, sale);
+      return data;
+    }, store, io);
+
+    bindAction<{ orderId: string; status: OrderStatus; commandId?: string }>(
+      socket,
+      "order:status",
+      (payload, current) => {
+        const orderId = String(payload?.orderId ?? "");
+        // `publicState()` devuelve las órdenes por referencia: se captura el estado
+        // anterior en primitivos antes de que el store lo mute.
+        const previous = (store.publicState().orders as LegacyOrder[]).find(
+          order => order.id === orderId,
+        );
+        const previousStatus = previous?.status;
+        const previousStation = previous?.station;
+        const data = store.updateOrderStatus(
+          current.employee.id,
+          payload.orderId,
+          payload.status,
+          payload.commandId,
+        );
+        if (previous && previousStatus && previousStation) {
+          publishDomainEvent(context(current), payload, "order:statusChanged", {
+            orderId: previous.id,
+            station: previousStation,
+            status: payload.status,
+            previousStatus,
+          });
+        }
+        return data;
+      },
+      store,
+      io,
+    );
+
+    bindAction<{
+      deliveryId: string;
+      update: { status?: LegacyDelivery["status"]; courierId?: string | null };
+      commandId?: string;
+    }>(socket, "delivery:update", (payload, current) => {
+      const data = store.updateDelivery(current.employee.id, payload.deliveryId, payload.update);
+      const delivery = (store.publicState().deliveries as LegacyDelivery[]).find(
+        item => item.id === payload.deliveryId,
+      );
+      if (delivery) emitLegacyDeliveryUpdated(context(current), payload, delivery);
+      return data;
+    }, store, io);
+
+    bindAction<{
+      tableId: string;
+      paymentMethod: PaymentMethod;
+      payments?: PaymentAllocation[];
+      commandId?: string;
+    }>(socket, "table:checkout", (payload, current) => {
+      const sale = store.checkoutTable(
+        current.employee.id,
+        payload.tableId,
+        payload.paymentMethod,
+        payload.payments,
+        payload.commandId,
+      ) as LegacySale;
+      emitLegacySaleCompleted(context(current), payload, sale);
+      return sale;
+    }, store, io);
+
+    bindAction<{ fromTableId: string; toTableId: string; commandId?: string }>(
+      socket,
+      "table:transfer",
+      (payload, current) => {
+      const data = store.transferTable(
+        current.employee.id,
+        payload.fromTableId,
+        payload.toTableId,
+      ) as { fromTableId: string; toTableId: string; orderIds: string[] };
+      publishDomainEvent(context(current), payload, "tables:updated", {
+        tableId: data.toTableId,
+        action: "move",
+      });
+        return data;
+      },
+      store,
+      io,
+    );
+
+    bindAction<{
+      deliveryId: string;
+      paymentMethod: PaymentMethod;
+      payments?: PaymentAllocation[];
+      commandId?: string;
+    }>(socket, "delivery:checkout", (payload, current) => {
+      const sale = store.checkoutDelivery(
+        current.employee.id,
+        payload.deliveryId,
+        payload.paymentMethod,
+        payload.payments,
+        payload.commandId,
+      ) as LegacySale;
+      emitLegacySaleCompleted(context(current), payload, sale);
+      return sale;
+    }, store, io);
+
+    bindAction<{ openingFloat: number }>(socket, "cash:open", (payload, current) =>
+      store.openShift(current.employee.id, payload.openingFloat), store, io);
+
+    bindAction<{ type: "in" | "out"; amount: number; reason: string }>(
+      socket,
+      "cash:move",
+      (payload, current) => store.addCashMovement(current.employee.id, payload),
+      store,
+      io,
+    );
+
+    bindAction<{ countedCash: number }>(socket, "cash:close", (payload, current) => {
+      const data = store.closeShift(current.employee.id, payload.countedCash) as {
+        shift: LegacyShift;
+        expected: number;
+      };
+      publishDomainEvent(context(current), payload, "shift:closed", {
+        shiftId: data.shift.id,
+        expectedCents: toCents(data.expected),
+        countedCents: toCents(data.shift.countedCash ?? 0),
+        differenceCents: toCents(data.shift.difference ?? 0),
+      });
+      return data;
+    }, store, io);
+
+    bindAction<Partial<LegacyProduct> & { id?: string }>(socket, "product:save", (payload, current) =>
+      store.saveProduct(current.employee.id, payload), store, io);
+
+    bindAction<{ productId: string; recipe: Array<{ ingredientId: string; qty: number }> }>(
+      socket,
+      "recipe:save",
+      (payload, current) => store.saveRecipe(current.employee.id, payload.productId, payload.recipe),
+      store,
+      io,
+    );
+
+    bindAction<{ productId: string; update: { qty: number; reason: string } }>(
+      socket,
+      "inventory:adjust",
+      (payload, current) =>
+        store.adjustInventory(current.employee.id, payload.productId, payload.update),
+      store,
+      io,
+    );
+
+    bindAction<{
+      id?: string;
+      name: string;
+      role: Role;
+      hourlyRate: number;
+      active?: boolean;
+      pin?: string;
+    }>(socket, "employee:save", (payload, current) => {
+      const employee = store.saveEmployee(current.employee.id, payload) as { id: string };
+      publishDomainEvent(context(current), payload, "employees:updated", {
+        employeeId: employee.id,
+        action: payload?.active === false ? "deactivate" : payload?.id ? "update" : "create",
+      });
+      return employee;
+    }, store, io);
+
+    bindAction<Parameters<LocalPosStore["configureBusiness"]>[1]>(
+      socket,
+      "business:configure",
+      (payload, current) => store.configureBusiness(current.employee.id, payload),
+      store,
+      io,
+    );
+
+    bindAction<Parameters<LocalPosStore["completeInitialSetup"]>[1]>(
+      socket,
+      "setup:complete",
+      (payload, current) => store.completeInitialSetup(current.employee.id, payload),
+      store,
+      io,
+    );
+
+    bindAction<unknown>(socket, "backup:create", (_payload, current) =>
+      store.createBackup(current.employee.id), store, io);
+
     socket.on("backup:restore", (payload: { fileName?: string }, ack: Ack = () => undefined) => {
       try {
         const session = authorizeSocketEvent(store, socket, "backup:restore");
         const data = store.restoreBackup(session.employee.id, String(payload?.fileName || ""));
         clearStationSessions(io);
-        broadcastState(io, store);
         ack({ ok: true, data });
       } catch (error) {
         handleSocketFailure(socket, ack, error);

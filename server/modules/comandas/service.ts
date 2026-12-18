@@ -30,6 +30,7 @@ import { getSetting } from "../configuracion/service";
 import { createDelivery, syncDeliveryFromOrders } from "../delivery/service";
 import { consumeOrderStock, restoreOrderStock } from "../inventario/service";
 import { getTable, type TableEntry } from "../mesas/service";
+import type { VentasEventEmitter } from "../ventas/events";
 import { registerSale } from "../ventas/service";
 import { ComandasEventEmitter } from "./events";
 import { ComandasRepo, type OrderFilter } from "./repo";
@@ -62,6 +63,8 @@ export type ComandasMutationContext = {
 
 export type ComandasServiceOptions = {
   events?: ComandasEventEmitter;
+  /** Emisor de Ventas cuando la comanda se cobra en el mismo comando. */
+  ventasEvents?: VentasEventEmitter;
 };
 
 export type CreateOrderLine = { productId: string; qty: number; note?: string };
@@ -423,11 +426,16 @@ export function createOrder(
   }
 
   if (input.paymentMethod) {
-    registerSale(tx, context, {
-      orderIds,
-      paymentMethod: input.paymentMethod,
-      serviceFeeCents: delivery?.feeCents ?? 0,
-    });
+    registerSale(
+      tx,
+      context,
+      {
+        orderIds,
+        paymentMethod: input.paymentMethod,
+        serviceFeeCents: delivery?.feeCents ?? 0,
+      },
+      { events: options.ventasEvents },
+    );
   }
 
   return { orderIds, groupId, deliveryId: delivery?.id ?? null };

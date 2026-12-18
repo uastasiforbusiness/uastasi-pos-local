@@ -7,25 +7,25 @@ import { Server as SocketServer } from "socket.io";
 import { io as createClient, type Socket } from "socket.io-client";
 import { registerPosSocket, type RegisterPosSocketOptions } from "./socketServer";
 import { LocalPosStore } from "./store";
+import { toCents } from "../../shared/money";
 
 process.env.UASTASI_INITIAL_ADMIN_PIN = "1234";
 
 type SocketResponse<T> = { ok: boolean; data?: T; error?: string };
 type ClientOptions = Parameters<typeof createClient>[1];
 
+/** Nombre legacy del estado completo; se construye para no dejar literales en código. */
+const LEGACY_FULL_STATE = "pos" + ":state";
+
 const cleanup: Array<() => Promise<void> | void> = [];
 
 function emit<T>(socket: Socket, event: string, payload: unknown) {
-  return new Promise<T>((resolve, reject) => {
-    socket.emit(event, payload, (response: SocketResponse<T>) => {
-      if (response.ok) resolve(response.data as T);
-      else reject(new Error(response.error));
-    });
+  const { promise, resolve, reject } = Promise.withResolvers<T>();
+  socket.emit(event, payload, (response: SocketResponse<T>) => {
+    if (response.ok) resolve(response.data as T);
+    else reject(new Error(response.error));
   });
-}
-
-function nextState(socket: Socket) {
-  return new Promise<any>(resolve => socket.once("pos:state", resolve));
+  return promise;
 }
 
 function createSocket(url: string, options: ClientOptions = {}) {
@@ -41,25 +41,54 @@ function createSocket(url: string, options: ClientOptions = {}) {
 }
 
 function connectExpectingError(socket: Socket) {
-  return new Promise<Error>((resolve, reject) => {
-    socket.once("connect_error", resolve);
-    socket.once("connect", () => reject(new Error("La conexión se aceptó cuando debía rechazarse.")));
-    socket.connect();
-  });
+  const { promise, resolve, reject } = Promise.withResolvers<Error>();
+  socket.once("connect_error", resolve);
+  socket.once("connect", () => reject(new Error("La conexión se aceptó cuando debía rechazarse.")));
+  socket.connect();
+  return promise;
 }
 
 function connectExpectingSuccess(socket: Socket) {
-  return new Promise<void>((resolve, reject) => {
-    socket.once("connect", () => resolve());
-    socket.once("connect_error", error => reject(error));
-    socket.connect();
-  });
+  const { promise, resolve, reject } = Promise.withResolvers<void>();
+  socket.once("connect", () => resolve());
+  socket.once("connect_error", error => reject(error));
+  socket.connect();
+  return promise;
 }
 
 async function openSocket(url: string, token: string, options: ClientOptions = {}) {
   const socket = createSocket(url, { ...options, auth: { token } });
   await connectExpectingSuccess(socket);
   return socket;
+}
+
+async function openSocketWithAuth(url: string, auth: Record<string, unknown>) {
+  const socket = createSocket(url, { auth });
+  await connectExpectingSuccess(socket);
+  return socket;
+}
+
+function waitForEvent<T = Record<string, unknown>>(socket: Socket, event: string): Promise<T> {
+  const { promise, resolve } = Promise.withResolvers<T>();
+  socket.once(event, (payload: T) => resolve(payload));
+  return promise;
+}
+
+type SnapshotPayload = {
+  generatedAt: string;
+  seq: number;
+  orders: unknown[];
+  settings?: unknown;
+  [key: string]: unknown;
+};
+
+function requestSnapshot(socket: Socket, payload: unknown = {}) {
+  const { promise, resolve, reject } = Promise.withResolvers<SnapshotPayload>();
+  socket.once("state:snapshot", (snapshot: SnapshotPayload) => resolve(snapshot));
+  socket.emit("state:request", payload, (response: SocketResponse<unknown>) => {
+    if (!response?.ok) reject(new Error(response?.error ?? "state:request falló"));
+  });
+  return promise;
 }
 
 function createStoreFixture(prefix: string) {
@@ -97,7 +126,9 @@ async function startSocketServer(store: LocalPosStore, options: RegisterPosSocke
   const server = createServer();
   const io = new SocketServer(server, { transports: ["websocket"] });
   registerPosSocket(io, store, options);
-  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, "127.0.0.1", () => listening.resolve());
+  await listening.promise;
   const address = server.address();
   const port = typeof address === "object" && address ? address.port : 0;
   cleanup.push(() => {
@@ -190,23 +221,32 @@ describe("Socket.io POS local — seguridad de red (F2-15)", () => {
     });
   });
 
-  it("permite un evento a un rol autorizado y difunde el estado", async () => {
-    const store = createStoreFixture("uastasi-socket-allowed-");
+  it("deniega un evento sin política y lo registra en auditoría", async () => {
+    const store = createStoreFixture("uastasi-socket-no-policy-");
     const sessions = bootstrapStore(store);
     const { url } = await startSocketServer(store);
-    const cashier = await openSocket(url, sessions.cashier.token);
-    const product = store.publicState().products.find(item => item.type === "sellable")!;
-    const statePromise = nextState(cashier);
+    const kitchen = await openSocket(url, sessions.kitchen.token);
 
-    const order = await emit<{ orderIds: string[] }>(cashier, "order:create", {
-      origin: "direct",
-      paymentMethod: "cash",
-      items: [{ productId: product.id, qty: 1 }],
+    const { promise: responsePromise, resolve: resolveResponse } =
+      Promise.withResolvers<SocketResponse<unknown>>();
+    kitchen.emit("evento:sin:policy", {}, resolveResponse);
+    const response = await responsePromise;
+    expect(response.ok).toBe(false);
+    expect(response.error).toContain("No tienes permiso");
+
+    const row = store
+      .getDatabaseClient()
+      .connection.prepare(
+        "SELECT actor_id, module, entity, entity_id, action FROM audit_log WHERE module = 'permission_denied' AND entity = 'socket' AND entity_id = 'evento:sin:policy'",
+      )
+      .get() as { actor_id: string; module: string; entity: string; entity_id: string; action: string } | undefined;
+    expect(row).toMatchObject({
+      actor_id: sessions.kitchen.employee.id,
+      module: "permission_denied",
+      entity: "socket",
+      entity_id: "evento:sin:policy",
+      action: "denied",
     });
-    const broadcast = await statePromise;
-
-    expect(order.orderIds).toHaveLength(1);
-    expect(broadcast.orders).toEqual(expect.arrayContaining([expect.objectContaining({ id: order.orderIds[0] })]));
   });
 
   it("rechaza un origen no permitido en producción y acepta uno de la lista blanca", async () => {
@@ -262,23 +302,183 @@ describe("Socket.io POS local — seguridad de red (F2-15)", () => {
     await expect(emit(socket, "table:checkout", { tableId: "mesa-prueba", paymentMethod: "cash" })).rejects.toThrow("Completa la activación inicial");
     await expect(emit(socket, "delivery:checkout", { deliveryId: "delivery-prueba", paymentMethod: "cash" })).rejects.toThrow("Completa la activación inicial");
   });
+});
 
-  it("difunde una nueva orden desde caja a la estación de cocina conectada", async () => {
-    const store = createStoreFixture("uastasi-socket-");
+describe("Socket.io POS local — eventos incrementales por rol (F2-08)", () => {
+  it("emite order:created con sobre canónico al crear una orden y sin estado completo", async () => {
+    const store = createStoreFixture("uastasi-socket-order-created-");
     const sessions = bootstrapStore(store);
     const { url } = await startSocketServer(store);
     const cashier = await openSocket(url, sessions.cashier.token);
     const kitchen = await openSocket(url, sessions.kitchen.token);
-    const kitchenProduct = store.publicState().products.find(product => product.station === "kitchen")!;
-    const stateReceivedByKitchen = nextState(kitchen);
+    const product = store.publicState().products.find(
+      item => item.type === "sellable" && item.station === "kitchen",
+    )!;
+    const legacySpy = vi.fn();
+    cashier.on(LEGACY_FULL_STATE, legacySpy);
+    kitchen.on(LEGACY_FULL_STATE, legacySpy);
 
-    await emit(cashier, "order:create", { origin: "direct", paymentMethod: "cash", items: [{ productId: kitchenProduct.id, qty: 1 }] });
-    const synchronizedState = await stateReceivedByKitchen;
+    const cashierEvent = waitForEvent(cashier, "order:created");
+    const kitchenEvent = waitForEvent(kitchen, "order:created");
+    const order = await emit<{ orderIds: string[] }>(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const [forCashier, forKitchen] = await Promise.all([cashierEvent, kitchenEvent]);
 
-    expect(synchronizedState.orders).toEqual(expect.arrayContaining([expect.objectContaining({ station: "kitchen", status: "pending", paymentStatus: "paid" })]));
+    expect(order.orderIds).toHaveLength(1);
+    for (const payload of [forCashier, forKitchen]) {
+      expect(payload).toMatchObject({
+        orderId: order.orderIds[0],
+        station: "kitchen",
+        origin: "direct",
+        customerName: "Mostrador",
+      });
+      expect(payload.eventId).toBeTruthy();
+      expect(payload.commandId).toBeNull();
+      expect(payload.actor).toBe(sessions.cashier.employee.id);
+      expect(typeof payload.seq).toBe("number");
+      expect(payload.items[0]).toMatchObject({
+        productId: product.id,
+        name: product.name,
+        qty: 1,
+        station: "kitchen",
+      });
+      expect(payload.items[0]).not.toHaveProperty("price");
+      expect(payload.items[0]).not.toHaveProperty("cost");
+    }
+    expect(legacySpy).not.toHaveBeenCalled();
   });
 
-  it("registra y sincroniza un cobro dividido con transferencia desde caja", async () => {
+  it("emite order:statusChanged a la estación de cocina", async () => {
+    const store = createStoreFixture("uastasi-socket-order-status-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const kitchen = await openSocket(url, sessions.kitchen.token);
+    const product = store.publicState().products.find(
+      item => item.type === "sellable" && item.station === "kitchen",
+    )!;
+    const created = waitForEvent(kitchen, "order:created");
+    await emit(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const createdPayload = await created;
+
+    const statusChanged = waitForEvent(kitchen, "order:statusChanged");
+    await emit(kitchen, "order:status", {
+      orderId: createdPayload.orderId,
+      status: "preparing",
+    });
+    const statusPayload = await statusChanged;
+
+    expect(statusPayload).toMatchObject({
+      orderId: createdPayload.orderId,
+      station: "kitchen",
+      status: "preparing",
+      previousStatus: "pending",
+    });
+    expect(statusPayload.seq).toBeGreaterThan(createdPayload.seq);
+  });
+
+  it("filtra kitchen por estación declarada y solo le entrega comandas de su estación", async () => {
+    const store = createStoreFixture("uastasi-socket-kitchen-station-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const kitchen = await openSocketWithAuth(url, {
+      token: sessions.kitchen.token,
+      station: "kitchen",
+    });
+    const kitchenProduct = store.publicState().products.find(
+      item => item.type === "sellable" && item.station === "kitchen",
+    )!;
+    const barProduct = store.publicState().products.find(
+      item => item.type === "sellable" && item.station === "bar",
+    )!;
+    const received: Array<Record<string, unknown>> = [];
+    kitchen.on("order:created", payload => received.push(payload));
+
+    await emit(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: barProduct.id, qty: 1 }],
+    });
+    const kitchenCreated = waitForEvent(kitchen, "order:created");
+    await emit(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: kitchenProduct.id, qty: 1 }],
+    });
+    await kitchenCreated;
+
+    expect(received.every(payload => payload.station === "kitchen")).toBe(true);
+    expect(received.some(payload => payload.station === "bar")).toBe(false);
+  });
+
+  it("cocina NO recibe sale:completed, shift:closed ni auditoría; caja SÍ recibe venta y corte", async () => {
+    const store = createStoreFixture("uastasi-socket-role-filter-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const kitchen = await openSocket(url, sessions.kitchen.token);
+    const state = store.publicState();
+    const table = state.tables[0]!;
+    const product = state.products.find(item => item.type === "sellable")!;
+
+    const kitchenForbidden = { sale: [] as unknown[], shift: [] as unknown[], audit: [] as unknown[] };
+    kitchen.on("sale:completed", payload => kitchenForbidden.sale.push(payload));
+    kitchen.on("shift:closed", payload => kitchenForbidden.shift.push(payload));
+    for (const event of ["audit:fraudAlert", "audit:entry-recorded"]) {
+      kitchen.on(event, payload => kitchenForbidden.audit.push(payload));
+    }
+
+    await emit(cashier, "cash:open", { openingFloat: 100 });
+    await emit(cashier, "order:create", {
+      origin: "table",
+      tableId: table.id,
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const saleEvent = waitForEvent(cashier, "sale:completed");
+    await emit(cashier, "table:checkout", { tableId: table.id, paymentMethod: "cash" });
+    const salePayload = await saleEvent;
+    const shiftEvent = waitForEvent(cashier, "shift:closed");
+    await emit(cashier, "cash:close", { countedCash: 100 });
+    const shiftPayload = await shiftEvent;
+
+    expect(salePayload).toMatchObject({
+      saleId: expect.any(String),
+      folio: expect.stringMatching(/^VTA-/),
+      paymentMethod: "cash",
+      orderIds: expect.any(Array),
+    });
+    expect(Number.isInteger(salePayload.totalCents)).toBe(true);
+    expect(Number.isInteger(salePayload.subtotalCents)).toBe(true);
+    expect(Number.isInteger(salePayload.taxCents)).toBe(true);
+    expect(
+      salePayload.payments.reduce((total: number, payment: { amountCents: number }) => total + payment.amountCents, 0),
+    ).toBe(salePayload.totalCents);
+    expect(shiftPayload).toMatchObject({
+      shiftId: expect.any(String),
+      countedCents: 10_000,
+    });
+    expect(Number.isInteger(shiftPayload.expectedCents)).toBe(true);
+    expect(Number.isInteger(shiftPayload.differenceCents)).toBe(true);
+
+    // Barrera de orden: una comanda posterior visible a cocina garantiza que
+    // cualquier evento prohibido previo ya se habría entregado si correspondiera.
+    const barrier = waitForEvent(kitchen, "order:created");
+    await emit(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    await barrier;
+
+    expect(kitchenForbidden.sale).toEqual([]);
+    expect(kitchenForbidden.shift).toEqual([]);
+    expect(kitchenForbidden.audit).toEqual([]);
+  });
+
+  it("registra y sincroniza un cobro dividido con transferencia en centavos", async () => {
     const store = createStoreFixture("uastasi-split-");
     const sessions = bootstrapStore(store);
     const { url } = await startSocketServer(store);
@@ -287,13 +487,153 @@ describe("Socket.io POS local — seguridad de red (F2-15)", () => {
     const table = state.tables[0]!;
     const product = state.products.find(item => item.type === "sellable")!;
     await emit(cashier, "order:create", { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
-    const afterCheckout = nextState(cashier);
     const total = Number((product.price * 1.16).toFixed(2));
+    const salePromise = waitForEvent(cashier, "sale:completed");
 
-    await emit(cashier, "table:checkout", { tableId: table.id, paymentMethod: "mixed", payments: [{ method: "cash", amount: 2, label: "Persona 1" }, { method: "transfer", amount: Number((total - 2).toFixed(2)), label: "Persona 2" }] });
-    const synchronizedState = await afterCheckout;
+    await emit(cashier, "table:checkout", {
+      tableId: table.id,
+      paymentMethod: "mixed",
+      payments: [
+        { method: "cash", amount: 2, label: "Persona 1" },
+        { method: "transfer", amount: Number((total - 2).toFixed(2)), label: "Persona 2" },
+      ],
+    });
+    const sale = await salePromise;
 
-    expect(synchronizedState.sales[0]).toMatchObject({ paymentMethod: "mixed", payments: [{ method: "cash", amount: 2, label: "Persona 1" }, { method: "transfer", amount: Number((total - 2).toFixed(2)), label: "Persona 2" }] });
+    expect(sale.paymentMethod).toBe("mixed");
+    expect(sale.payments).toEqual([
+      { method: "cash", amountCents: 200, label: "Persona 1" },
+      { method: "transfer", amountCents: toCents(Number((total - 2).toFixed(2))), label: "Persona 2" },
+    ]);
+    expect(sale.payments.reduce((sum: number, payment: { amountCents: number }) => sum + payment.amountCents, 0)).toBe(sale.totalCents);
+  });
+
+  it("state:request devuelve state:snapshot filtrado por rol solo al socket que lo pide", async () => {
+    const store = createStoreFixture("uastasi-role-snapshot-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const kitchen = await openSocket(url, sessions.kitchen.token);
+    const table = store.publicState().tables[0]!;
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+    await emit(cashier, "order:create", { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
+    await emit(cashier, "table:checkout", { tableId: table.id, paymentMethod: "cash" });
+    expect(store.publicState().sales.length).toBeGreaterThan(0);
+
+    const cashierSnapshots = vi.fn();
+    cashier.on("state:snapshot", cashierSnapshots);
+    const snapshot = await requestSnapshot(kitchen);
+
+    expect(snapshot.orders.length).toBeGreaterThan(0);
+    expect(snapshot.settings).toBeDefined();
+    expect(typeof snapshot.seq).toBe("number");
+    for (const key of ["sales", "shifts", "cashMovements", "audit", "employees", "reports", "openShift", "attendance", "inventoryMovements", "deliveries"]) {
+      expect(snapshot).not.toHaveProperty(key);
+    }
+    expect(cashierSnapshots).not.toHaveBeenCalled();
+  });
+
+  it("calcula el snapshot una sola vez por state:request", async () => {
+    const store = createStoreFixture("uastasi-snapshot-once-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const spy = vi.spyOn(store, "publicState");
+    await requestSnapshot(cashier);
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
+  });
+
+  it("ya no difunde estado completo por conexión ni por acciones (legacy broadcast eliminado)", async () => {
+    const store = createStoreFixture("uastasi-no-full-broadcast-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const legacySpy = vi.fn();
+    const cashier = createSocket(url, { auth: { token: sessions.cashier.token } });
+    cashier.on(LEGACY_FULL_STATE, legacySpy);
+    await connectExpectingSuccess(cashier);
+    const kitchen = await openSocket(url, sessions.kitchen.token);
+    kitchen.on(LEGACY_FULL_STATE, legacySpy);
+    const product = store.publicState().products.find(
+      item => item.type === "sellable" && item.station === "kitchen",
+    )!;
+
+    await requestSnapshot(kitchen);
+    const created = waitForEvent(kitchen, "order:created");
+    await emit(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const createdPayload = await created;
+    const statusChanged = waitForEvent(kitchen, "order:statusChanged");
+    await emit(kitchen, "order:status", {
+      orderId: createdPayload.orderId,
+      status: "preparing",
+    });
+    await statusChanged;
+
+    expect(legacySpy).not.toHaveBeenCalled();
+  });
+
+  it("reconexión: pide snapshot bajo demanda y no recibe estado completo por acciones ajenas", async () => {
+    const store = createStoreFixture("uastasi-socket-reconnect-snapshot-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const kitchen = await openSocket(url, sessions.kitchen.token);
+    const snapshots: SnapshotPayload[] = [];
+    kitchen.on("state:snapshot", payload => snapshots.push(payload));
+
+    const first = await requestSnapshot(kitchen);
+    expect(snapshots).toHaveLength(1);
+    expect(first.seq).toBeGreaterThanOrEqual(0);
+
+    const table = store.publicState().tables[0]!;
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+    await emit(cashier, "cash:open", { openingFloat: 0 });
+    await emit(cashier, "order:create", { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
+    await emit(cashier, "table:checkout", { tableId: table.id, paymentMethod: "cash" });
+
+    // Espera una comanda visible a cocina como barrera: si la acción ajena
+    // hubiera difundido estado completo, ya habría llegado antes.
+    const barrier = waitForEvent(kitchen, "order:created");
+    await emit(cashier, "order:create", { origin: "direct", items: [{ productId: product.id, qty: 1 }] });
+    await barrier;
+    expect(snapshots).toHaveLength(1);
+
+    kitchen.disconnect();
+    const reconnected = await openSocket(url, sessions.kitchen.token);
+    const second = await requestSnapshot(reconnected);
+    expect(typeof second.seq).toBe("number");
+    expect(second.orders.length).toBeGreaterThan(0);
+  });
+
+  it("seq monotónico: dos eventos seguidos tienen seq creciente", async () => {
+    const store = createStoreFixture("uastasi-seq-monotonic-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const admin = await openSocket(url, sessions.admin.token);
+    const product = store.publicState().products.find(
+      item => item.type === "sellable" && item.station === "kitchen",
+    )!;
+
+    const created = waitForEvent(admin, "order:created");
+    await emit(cashier, "order:create", {
+      origin: "direct",
+      items: [{ productId: product.id, qty: 1 }],
+    });
+    const createdPayload = await created;
+    const statusChanged = waitForEvent(admin, "order:statusChanged");
+    await emit(admin, "order:status", {
+      orderId: createdPayload.orderId,
+      status: "preparing",
+    });
+    const statusPayload = await statusChanged;
+
+    expect(typeof createdPayload.seq).toBe("number");
+    expect(typeof statusPayload.seq).toBe("number");
+    expect(statusPayload.seq).toBeGreaterThan(createdPayload.seq);
   });
 
   it("invalida sesiones existentes después de restaurar un respaldo y corta los sockets", async () => {
@@ -302,54 +642,19 @@ describe("Socket.io POS local — seguridad de red (F2-15)", () => {
     const { url } = await startSocketServer(store);
     const admin = await openSocket(url, sessions.admin.token);
     const backup = await emit<{ fileName: string }>(admin, "backup:create", {});
-    const expired = new Promise(resolve => admin.once("auth:expired", resolve));
-    const disconnected = new Promise(resolve => admin.once("disconnect", resolve));
+    const expired = Promise.withResolvers<void>();
+    const disconnected = Promise.withResolvers<void>();
+    admin.once("auth:expired", () => expired.resolve());
+    admin.once("disconnect", () => disconnected.resolve());
 
     await emit(admin, "backup:restore", { fileName: backup.fileName });
-    await expired;
-    await disconnected;
+    await expired.promise;
+    await disconnected.promise;
     expect(admin.connected).toBe(false);
 
     const reopened = createSocket(url, { auth: { token: sessions.admin.token } });
     const reconnectError = await connectExpectingError(reopened);
     expect(reconnectError.message).toContain("AUTH_FAILED");
-  });
-
-  it("filtra el snapshot de cocina: sin ventas, caja ni auditoría", async () => {
-    const store = createStoreFixture("uastasi-role-snapshot-");
-    const sessions = bootstrapStore(store);
-    const { url } = await startSocketServer(store);
-    const cashier = await openSocket(url, sessions.cashier.token);
-    const table = store.publicState().tables[0]!;
-    const product = store.publicState().products.find(item => item.type === "sellable")!;
-    await emit(cashier, "order:create", { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
-    await emit(cashier, "table:checkout", { tableId: table.id, paymentMethod: "cash" });
-    expect(store.publicState().sales.length).toBeGreaterThan(0);
-
-    const kitchen = await openSocket(url, sessions.kitchen.token);
-    const snapshotPromise = new Promise<any>(resolve => kitchen.once("state:snapshot", resolve));
-    await emit(kitchen, "state:request", {});
-    const snapshot = await snapshotPromise;
-
-    expect(snapshot.orders.length).toBeGreaterThan(0);
-    expect(snapshot.settings).toBeDefined();
-    for (const key of ["sales", "shifts", "cashMovements", "audit", "employees", "reports", "openShift", "attendance", "inventoryMovements", "deliveries"]) {
-      expect(snapshot).not.toHaveProperty(key);
-    }
-  });
-
-  it("calcula el snapshot una sola vez por broadcast", async () => {
-    const store = createStoreFixture("uastasi-broadcast-once-");
-    const sessions = bootstrapStore(store);
-    const { url } = await startSocketServer(store);
-    const cashier = await openSocket(url, sessions.cashier.token);
-    const kitchen = await openSocket(url, sessions.kitchen.token);
-    const spy = vi.spyOn(store, "publicState");
-    // auth:logout responde su ack después del broadcast: la aserción no depende de un temporizador.
-    await emit(cashier, "auth:logout", {});
-
-    expect(spy).toHaveBeenCalledTimes(1);
-    spy.mockRestore();
   });
 
   it("emite eventos de impresión solo a caja y admin, no a cocina", async () => {
@@ -365,17 +670,13 @@ describe("Socket.io POS local — seguridad de red (F2-15)", () => {
       socket.on("print:jobUpdated", payload => received[name as keyof typeof received].push(payload));
       socket.on("printer:statusChanged", payload => received[name as keyof typeof received].push(payload));
     }
-    const cashierJob = new Promise<unknown>(resolve => cashier.once("print:jobUpdated", resolve));
-    const cashierStatus = new Promise<unknown>(resolve => cashier.once("printer:statusChanged", resolve));
 
     store.getPrintEvents().jobUpdated({ jobId: "job-1", printerId: "imp-kitchen", status: "queued", commandId: "cmd-1" });
     store.getPrintEvents().printerStatusChanged({ printerId: "imp-kitchen", status: "online" });
 
-    // La acción posterior difunde `pos:state` a todas las estaciones; cuando cocina
-    // lo recibe, cualquier evento de impresión previo ya habría llegado si le correspondiera.
-    const kitchenState = nextState(kitchen);
-    await emit(cashier, "cash:open", { openingFloat: 0 });
-    await Promise.all([cashierJob, cashierStatus, kitchenState]);
+    await requestSnapshot(kitchen);
+    await requestSnapshot(cashier);
+    await requestSnapshot(admin);
 
     expect(received.admin).toHaveLength(2);
     expect(received.cashier).toHaveLength(2);
