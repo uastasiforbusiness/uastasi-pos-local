@@ -23,6 +23,9 @@ import {
   REALTIME_EVENT_POLICY,
   adjustConnectedSocketCount,
   buildRealtimeEvent,
+  registerConnectedStation,
+  touchConnectedStation,
+  unregisterConnectedStation,
   buildStateSnapshot,
   currentEventSeq,
   filterEventForSession,
@@ -802,6 +805,7 @@ export function registerPosSocket(
     socket.data.token = token;
     socket.data.actor = { id: employee.id, role: employee.role, name: employee.name } satisfies SocketActor;
     socket.data.posSession = { token, employee: safe } satisfies LocalSession;
+    socket.data.station = socketStation(socket);
     next();
   });
 
@@ -835,9 +839,21 @@ export function registerPosSocket(
     adjustConnectedSocketCount(1);
     store.setConnectedStations(io.sockets.sockets.size);
     registerSocketKds(socket);
+    const connectedSession = socket.data.posSession as LocalSession;
+    const connectedAt = new Date().toISOString();
+    registerConnectedStation({
+      id: socket.id,
+      name: connectedSession.employee.name,
+      role: connectedSession.employee.role,
+      station: socket.data.station ?? null,
+      ipAddress: socketAddress(socket),
+      connectedAt,
+      lastActivityAt: connectedAt,
+    });
 
     // Cualquier evento entrante sin política se rechaza y se audita (F2-15/F2-08).
     socket.onAny((event: string, ...args: unknown[]) => {
+      touchConnectedStation(socket.id);
       if (Object.prototype.hasOwnProperty.call(CLIENT_EVENT_POLICY, event)) return;
       const last = args[args.length - 1];
       const ack: Ack | null = typeof last === "function" ? (last as Ack) : null;
@@ -975,6 +991,7 @@ export function registerPosSocket(
 
     socket.on("disconnect", () => {
       releaseSocketKds(socket);
+      unregisterConnectedStation(socket.id);
       adjustConnectedSocketCount(-1);
       store.setConnectedStations(io.sockets.sockets.size);
     });

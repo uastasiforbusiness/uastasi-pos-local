@@ -111,11 +111,68 @@ export const reportsRouter = router({
         now: input?.now,
       }),
     ),
+
+    csv: roleQuery(["admin", "cashier"], operationalSchema, ({ ctx, input }) => {
+      const report = reportesService.buildReports(ctx.db.connection, {
+        shiftId: input?.shiftId,
+        from: input?.from,
+        to: input?.to,
+        now: input?.now,
+      });
+      const escape = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+      const rows: Array<[string, string | number]> = [
+        ["generado_en", report.generatedAt],
+        ["desde", report.window.from],
+        ["hasta", report.window.to],
+        ["ventas", report.salesCount],
+        ["ingresos_centavos", report.revenueCents],
+        ["subtotal_centavos", report.subtotalCents],
+        ["iva_centavos", report.taxCents],
+        ["costo_producto_centavos", report.productCostCents],
+        ["ticket_promedio_centavos", report.averageTicketCents],
+        ["horas_laborales", report.labor.hours],
+        ["costo_laboral_aproximado_centavos", report.labor.costCents],
+        ["utilidad_aproximada_centavos", report.approximateProfitCents],
+        ["stock_bajo", report.lowStock.length],
+      ];
+      const csv = ["indicador,valor", ...rows.map(([key, value]) => `${escape(key)},${escape(value)}`)].join("\n");
+      return {
+        fileName: "reporte-operativo.csv",
+        csv,
+        count: rows.length,
+        fileUrl: `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`,
+      };
+    }),
   }),
 
   audit: router({
     list: adminQuery(auditReportSchema, ({ ctx, input }) =>
       reportesService.buildAuditReport(ctx.db.connection, input ?? {}),
     ),
+
+    csv: adminQuery(auditReportSchema, ({ ctx, input }) => {
+      const report = reportesService.buildAuditReport(ctx.db.connection, input ?? {});
+      const escape = (value: unknown) => `"${String(value ?? "").replace(/"/g, '""')}"`;
+      const header = ["fecha", "actor", "modulo", "accion", "entidad", "detalle"].join(",");
+      const lines = report.entries.map(entry =>
+        [
+          entry.createdAt,
+          entry.actorName,
+          entry.module,
+          entry.action,
+          entry.entity,
+          entry.detail ?? "",
+        ]
+          .map(escape)
+          .join(","),
+      );
+      const csv = [header, ...lines].join("\n");
+      return {
+        fileName: "reporte-auditoria.csv",
+        csv,
+        count: report.entries.length,
+        fileUrl: `data:text/csv;charset=utf-8,${encodeURIComponent(csv)}`,
+      };
+    }),
   }),
 });

@@ -285,17 +285,54 @@ export function buildStateSnapshot(
 
 let connectedSocketCount = 0;
 
+export type ConnectedStation = {
+  id: string;
+  name: string;
+  role: string;
+  station: string | null;
+  ipAddress: string;
+  connectedAt: string;
+  lastActivityAt: string;
+};
+
+const connectedStations = new Map<string, ConnectedStation>();
+
 export function getConnectedSocketCount(): number {
   return connectedSocketCount;
 }
 
 export function resetConnectedSocketCount(): void {
   connectedSocketCount = 0;
+  connectedStations.clear();
 }
 
 export function adjustConnectedSocketCount(delta: number): number {
   connectedSocketCount = Math.max(0, connectedSocketCount + Math.trunc(delta));
   return connectedSocketCount;
+}
+
+/** Registro en memoria de estaciones conectadas por socket (panel de red, F4-05). */
+export function registerConnectedStation(input: ConnectedStation): void {
+  connectedStations.set(input.id, { ...input });
+}
+
+export function touchConnectedStation(id: string, at: string = new Date().toISOString()): void {
+  const current = connectedStations.get(id);
+  if (current) connectedStations.set(id, { ...current, lastActivityAt: at });
+}
+
+export function unregisterConnectedStation(id: string): void {
+  connectedStations.delete(id);
+}
+
+export function listConnectedStations(): ConnectedStation[] {
+  return Array.from(connectedStations.values()).sort((left, right) =>
+    left.connectedAt.localeCompare(right.connectedAt) || left.id.localeCompare(right.id),
+  );
+}
+
+export function resetConnectedStations(): void {
+  connectedStations.clear();
 }
 
 /* -------------------------------------------------------------------------- */

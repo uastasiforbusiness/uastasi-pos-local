@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import { DEFAULT_SETTINGS } from "../../../shared/settings";
+import * as accesoService from "../../modules/acceso/service";
 import * as configuracionService from "../../modules/configuracion/service";
 import { adminMutation, adminQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
@@ -28,6 +29,21 @@ const rateSetSchema = z.object({
   commandId: commandIdSchema,
   socket: z.number().int().min(1),
   ip: z.number().int().min(1),
+});
+
+const accountReviewSetSchema = z.object({
+  commandId: commandIdSchema,
+  date: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "La fecha de revisión debe tener formato YYYY-MM-DD.")
+    .nullable(),
+});
+
+const sessionRevokeSchema = z.object({
+  commandId: commandIdSchema,
+  employeeId: z.string().trim().min(1).optional(),
+  reason: z.string().trim().max(300).optional(),
 });
 
 export const securityRouter = router({
@@ -63,6 +79,63 @@ export const securityRouter = router({
               value,
             });
           }
+        },
+      );
+      return { ok: true as const };
+    }),
+  }),
+
+  sessions: router({
+    list: adminQuery(emptySchema, ({ ctx }) =>
+      accesoService.listActiveSessionSummaries(ctx.db.connection),
+    ),
+
+    revoke: adminMutation(sessionRevokeSchema, ({ ctx, input }) => {
+      const context = { ...mutationContext(ctx, input.commandId), actorRole: ctx.actor.role };
+      const result = runMutation(
+        ctx,
+        input,
+        { module: "acceso", entity: "session", entityId: input.employeeId ?? "all" },
+        tx =>
+          input.employeeId
+            ? accesoService.revokeEmployeeSessions(tx, context, {
+                employeeId: input.employeeId,
+                reason: input.reason,
+              })
+            : accesoService.invalidateAllSessions(
+                tx,
+                context,
+                {
+                  reason: "logout",
+                  message: input.reason?.trim() || "Sesiones revocadas desde Seguridad.",
+                },
+              ),
+      );
+      return { ok: true as const, revoked: result.revoked };
+    }),
+  }),
+
+  accountReview: router({
+    get: adminQuery(emptySchema, ({ ctx }) => {
+      const value = configuracionService.getSetting(
+        ctx.db.connection,
+        "security.next_account_review_date",
+      )?.value;
+      return { date: typeof value === "string" && value.trim() ? value : null };
+    }),
+
+    set: adminMutation(accountReviewSetSchema, ({ ctx, input }) => {
+      runMutation(
+        ctx,
+        input,
+        { module: "settings", entity: "settings", entityId: "security.next_account_review_date" },
+        tx => {
+          configuracionService.setSetting(tx, {
+            ...mutationContext(ctx, input.commandId),
+            key: "security.next_account_review_date",
+            category: "security",
+            value: input.date,
+          });
         },
       );
       return { ok: true as const };

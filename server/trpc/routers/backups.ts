@@ -30,6 +30,14 @@ const createSchema = z.object({
 const restoreSchema = z.object({
   commandId: commandIdSchema,
   fileId: z.string().trim().min(1, "fileId es obligatorio"),
+  reason: z.string().trim().min(1, "El motivo de la restauración es obligatorio.").max(300),
+  confirmation: z
+    .string()
+    .trim()
+    .optional()
+    .refine(value => value === undefined || value === "RESTORE", {
+      message: 'Debes escribir "RESTORE" para confirmar la restauración.',
+    }),
 });
 
 const scheduleSetSchema = z.object({
@@ -79,7 +87,7 @@ export const backupsRouter = router({
     const restored = respaldosService.restoreBackup(
       ctx.db,
       mutationContext(ctx, input.commandId),
-      { fileId: input.fileId },
+      { fileId: input.fileId, reason: input.reason },
     );
     try {
       return runIdempotentCommand(restored.client, command, () => ({ ok: true as const }))
@@ -87,6 +95,38 @@ export const backupsRouter = router({
     } finally {
       if (!restored.client.isClosed) restored.client.close();
     }
+  }),
+
+  status: adminQuery(emptySchema, ({ ctx }) => {
+    const defaults = DEFAULT_SETTINGS.backups;
+    const state = respaldosService.getBackupSchedulerState(ctx.db);
+    return {
+      intervalMinutes: settingValue(
+        ctx.db.connection,
+        "backups.interval_minutes",
+        defaults.interval_minutes,
+      ),
+      externalPath:
+        settingValue<string | null>(
+          ctx.db.connection,
+          "backups.external_path",
+          defaults.external_path,
+        ) ?? "",
+      closeOfShift: settingValue(
+        ctx.db.connection,
+        "backups.close_of_shift",
+        defaults.close_of_shift,
+      ),
+      // RN-BAK-01 / ESP-CFG-94: el respaldo periódico siempre está activo.
+      autoEnabled: true,
+      lastAutoAt: state.lastAutoAt,
+      lastAutoFileId: state.lastAutoFileId,
+      lastAutoAttemptAt: state.lastAutoAttemptAt,
+      lastAutoError: state.lastAutoError,
+      lastExternalAt: state.lastExternalAt,
+      lastExternalError: state.lastExternalError,
+      health: respaldosService.getBackupHealth(ctx.db),
+    };
   }),
 
   schedule: router({

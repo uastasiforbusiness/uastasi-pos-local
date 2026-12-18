@@ -226,6 +226,32 @@ export const printersRouter = router({
     return { ok: true as const };
   }),
 
+  openDrawer: adminMutation(
+    z.object({
+      commandId: commandIdSchema,
+      reason: z.string().trim().min(1, "El motivo de apertura es obligatorio.").max(300),
+    }),
+    async ({ ctx, input }) => {
+      ensureProcessedCommandsSchema(ctx.db.connection);
+      const command = commandContext(ctx, input, "impresion", "printers", "cash_drawer");
+      const previous = replayProcessedCommand<{ ok: true }>(ctx.db.connection, command);
+      if (previous) return previous.result;
+      const runtime = getPrintRuntime(ctx.db);
+      const service = runtime.serviceFor({
+        id: ctx.actor.id,
+        name: ctx.actor.name,
+        deviceId: ctx.deviceId,
+        ip: ctx.ip,
+      });
+      const result = await service.openDrawer({
+        commandId: input.commandId,
+        actorId: ctx.actor.id,
+        reason: input.reason,
+      });
+      return runIdempotentCommand(ctx.db, command, () => result).result;
+    },
+  ),
+
   test: adminMutation(printerTestSchema, async ({ ctx, input }) => {
     const printerId = requirePrinterId(input);
     ensureProcessedCommandsSchema(ctx.db.connection);

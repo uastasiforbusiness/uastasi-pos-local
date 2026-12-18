@@ -314,7 +314,7 @@ export function verifyBackup(
 export function restoreBackup(
   client: PosDbClient,
   context: RespaldosMutationContext,
-  input: { fileId: string },
+  input: { fileId: string; reason?: string },
   options: RestoreBackupOptions = {},
 ): RestoreBackupResult {
   if (client.path === ":memory:") {
@@ -404,6 +404,7 @@ export function restoreBackup(
         entityId: fileId,
         action: "restore",
         detail: `Restauró el respaldo ${fileId}.`,
+        reason: input.reason?.trim() || "Restauración manual desde Administración.",
         newValue: { fileId, invalidatedSessions: result.revoked },
         commandId: context.commandId,
         createdAt: context.updatedAt,
@@ -486,6 +487,8 @@ export type BackupPolicy = {
   closeOfShift: boolean;
   /** RN-BAK-01 / ESP-CFG-94: el respaldo automático no es desactivable. */
   autoEnabled: boolean;
+  /** Copia externa diaria habilitada (RN-BAK-02). */
+  dailyExternal: boolean;
 };
 
 /** Directorio local de respaldos: `backups/` junto a la base (fuera de la DB activa). */
@@ -514,11 +517,15 @@ export function getBackupPolicy(client: PosDbClient): BackupPolicy {
   const externalPath =
     typeof externalRaw === "string" && externalRaw.trim() ? externalRaw.trim() : null;
   const closeRaw = read<unknown>("backups.close_of_shift", defaults.close_of_shift);
+  const autoRaw = read<unknown>("backups.auto_enabled", true);
+  const dailyRaw = read<unknown>("backups.daily_external", true);
   return {
     intervalMinutes,
     externalPath,
     closeOfShift: closeRaw !== false,
-    autoEnabled: true,
+    // RN-BAK-01 / ESP-CFG-94: el respaldo periódico no es desactivable.
+    autoEnabled: autoRaw !== false,
+    dailyExternal: dailyRaw !== false,
   };
 }
 
@@ -943,8 +950,19 @@ export function startAutomaticBackupScheduler(
 
   const runCycle = (): void => {
     if (stopped) return;
+    const policyNow = getBackupPolicy(client);
+    if (!policyNow.autoEnabled) return;
     runNow()
-      .then(() => runExternalNow())
+      .then(() =>
+        policyNow.dailyExternal
+          ? runExternalNow()
+          : Promise.resolve<ExternalCopyResult>({
+              ok: true,
+              skipped: true,
+              reason: "DAILY_EXTERNAL_DISABLED",
+              attempts: 0,
+            }),
+      )
       .then(result => {
         if (!result.ok && !result.skipped) {
           log(`[backup-external] copia diaria no completada: ${result.error ?? "error desconocido"}`);

@@ -5,6 +5,7 @@
 
 import { z } from "zod";
 import * as configuracionService from "../../modules/configuracion/service";
+import { listConnectedStations } from "../../modules/tiempo-real/service";
 import { adminQuery, roleQuery, router } from "../trpc";
 import { collectSystemHealth } from "../health";
 
@@ -39,18 +40,27 @@ export const networkRouter = router({
     build: process.env.NODE_ENV === "production" ? "production" : "local",
   })),
 
-  stations: adminQuery(emptySchema, () => {
-    // Las estaciones son conexiones efímeras (sockets); no hay registro
-    // persistente que listar. El conteo real está en system.health.sockets.
-    return [];
-  }),
+  stations: adminQuery(emptySchema, () =>
+    listConnectedStations().map(station => ({
+      id: station.id,
+      name: station.name,
+      role: station.role,
+      station: station.station,
+      ipAddress: station.ipAddress,
+      connectedAt: station.connectedAt,
+      lastActivityAt: station.lastActivityAt,
+    })),
+  ),
 
   health: roleQuery(NETWORK_ROLES, emptySchema, ({ ctx }) => {
     const health = collectSystemHealth(ctx.db);
     return {
+      ok: health.ok,
+      timestamp: health.timestamp,
       db: health.db,
       printQueue: health.printQueue,
       backups: health.backups,
+      sockets: health.sockets,
       migration: health.migration,
       warnings: health.warnings,
     };

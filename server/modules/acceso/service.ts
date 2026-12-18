@@ -643,6 +643,73 @@ export function logout(
  * asistencia (`RN-PER-02`, `ESP-CFG-49`); solo logout explícito o cierre de
  * turno cierran el fichaje.
  */
+/**
+ * Revoca las sesiones activas de un empleado sin cerrar su fichaje abierto.
+ * Uso: administración de sesiones desde Seguridad (F4-05).
+ */
+export function revokeEmployeeSessions(
+  tx: PosTransaction,
+  context: AccesoMutationContext,
+  input: { employeeId: string; reason?: string },
+  options: AccesoServiceOptions = {},
+): { revoked: number } {
+  const employeeId = input.employeeId?.trim();
+  if (!employeeId) throw new AccessError("INVALID_INPUT", "El empleado es obligatorio.");
+  const updatedAt = nowOf(context);
+  const repo = new AccesoRepo(tx.connection);
+  const revoked = repo.revokeSessionsByEmployee(employeeId, updatedAt, "logout");
+  createAuditService(tx.connection, {
+    actorId: context.actorId,
+    actorName: context.actorName,
+    deviceId: context.deviceId,
+    ip: context.ip,
+  }).record({
+    module: "acceso",
+    entity: "session",
+    entityId: employeeId,
+    action: "revoke_employee_sessions",
+    detail: input.reason?.trim() || "Sesiones revocadas desde Seguridad.",
+    newValue: { employeeId, revoked },
+    commandId: context.commandId,
+  });
+  if (revoked > 0) {
+    (options.events ?? new AccesoEventEmitter()).authExpired({
+      reason: "logout",
+      message: input.reason?.trim() || "Sesión revocada por administración.",
+      employeeId,
+    });
+  }
+  return { revoked };
+}
+
+/** Listado seguro de sesiones activas (sin token ni hash) para el panel admin. */
+export function listActiveSessionSummaries(db: SqliteDb): Array<{
+  id: string;
+  employeeId: string;
+  employeeName: string;
+  role: string;
+  deviceId: string | null;
+  idleMinutes: number;
+  createdAt: string;
+  lastSeenAt: string;
+  expiresAt: string;
+}> {
+  return new AccesoRepo(db).listActiveSessions().map(row => {
+    const employee = getEmployee(db, row.employee_id);
+    return {
+      id: createHash("sha256").update(row.token_hash).digest("hex").slice(0, 16),
+      employeeId: row.employee_id,
+      employeeName: employee?.name ?? row.employee_id,
+      role: employee?.role ?? "unknown",
+      deviceId: row.device_id,
+      idleMinutes: row.idle_minutes,
+      createdAt: row.created_at,
+      lastSeenAt: row.last_seen_at,
+      expiresAt: row.expires_at,
+    };
+  });
+}
+
 export function invalidateAllSessions(
   tx: PosTransaction,
   context: AccesoMutationContext,

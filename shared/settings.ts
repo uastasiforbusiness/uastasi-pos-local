@@ -71,6 +71,12 @@ export const SecuritySettingsSchema = z.object({
   pin_rate_socket: z.number().int().min(1).default(5),
   pin_rate_ip: z.number().int().min(1).default(20),
   audit_retention_days: z.number().int().min(365).default(365),
+  next_account_review_date: z
+    .string()
+    .trim()
+    .regex(/^\d{4}-\d{2}-\d{2}$/, "La fecha de revisión debe tener formato YYYY-MM-DD.")
+    .nullable()
+    .default(null),
 });
 
 // --- Categoría `cash` -------------------------------------------------------

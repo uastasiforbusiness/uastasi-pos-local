@@ -231,6 +231,7 @@ describe("SecuritySettingsSchema", () => {
       pin_rate_socket: 5,
       pin_rate_ip: 20,
       audit_retention_days: 365,
+      next_account_review_date: null,
     });
   });
 

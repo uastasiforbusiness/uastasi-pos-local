@@ -8,7 +8,7 @@ import { CASH_MOVEMENT_TYPES } from "../../../shared/types";
 import * as cajaService from "../../modules/caja/service";
 import * as configuracionService from "../../modules/configuracion/service";
 import * as respaldosService from "../../modules/respaldos/service";
-import { roleMutation, roleQuery, router } from "../trpc";
+import { adminMutation, adminQuery, roleMutation, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
 
 const CASH_ROLES = ["admin", "cashier"] as const;
@@ -42,7 +42,53 @@ const shiftIdSchema = z.object({
   shiftId: z.string().trim().min(1, "shiftId es obligatorio"),
 });
 
+const cashSettingsSetSchema = z.object({
+  commandId: commandIdSchema,
+  minimumOpeningCents: z.number().int().min(0),
+  cashRoundingCents: z.union([z.literal(50), z.literal(100), z.literal(500), z.literal(1000)]),
+  movementTypes: z.array(z.string().trim().min(1)).optional(),
+});
+
 export const cashRouter = router({
+  settings: router({
+    get: adminQuery(emptySchema, ({ ctx }) => {
+      const read = (key: string, fallback: unknown) =>
+        configuracionService.getSetting(ctx.db.connection, key)?.value ?? fallback;
+      return {
+        minimumOpeningCents: read("cash.min_fund_cents", 0) as number,
+        cashRoundingCents: read("cash.rounding_cents", 50) as number,
+        movementTypes: read("cash.movement_types", []) as string[],
+      };
+    }),
+
+    set: adminMutation(cashSettingsSetSchema, ({ ctx, input }) => {
+      const context = mutationContext(ctx, input.commandId);
+      runMutation(
+        ctx,
+        input,
+        { module: "settings", entity: "settings", entityId: "cash.settings" },
+        tx => {
+          const entries: Array<[string, unknown]> = [
+            ["cash.min_fund_cents", input.minimumOpeningCents],
+            ["cash.rounding_cents", input.cashRoundingCents],
+          ];
+          if (input.movementTypes !== undefined) {
+            entries.push(["cash.movement_types", input.movementTypes.map(item => item.trim())]);
+          }
+          for (const [key, value] of entries) {
+            configuracionService.setSetting(tx, {
+              ...context,
+              key,
+              category: "cash",
+              value,
+            });
+          }
+        },
+      );
+      return { ok: true as const };
+    }),
+  }),
+
   current: roleQuery(CASH_ROLES, emptySchema, ({ ctx }) => {
     configuracionService.assertOnboardingComplete(ctx.db.connection);
     return cajaService.getOpenShift(ctx.db.connection);
