@@ -123,6 +123,57 @@ describe("tRPC auth por token de sesión (F2-14)", () => {
     });
   });
 
+  it("en producción ignora ctx.actor inyectado y headers forjados: solo acepta token de sesión", async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = "production";
+    try {
+      const { store, admin, resolver } = createStoreWithSessions();
+      const forgedActor: Actor = {
+        id: admin.employee.id,
+        name: admin.employee.name,
+        role: "admin",
+      };
+      const opts = {
+        req: {
+          headers: {
+            "x-actor-id": admin.employee.id,
+            "x-actor-name": admin.employee.name,
+            "x-actor-role": "admin",
+            "x-pos-actor": JSON.stringify(forgedActor),
+          },
+        },
+        res: {},
+      } as unknown as CreateExpressContextOptions;
+      const context = createContext(opts, { resolveSessionActor: resolver });
+      expect(context.actor).toBeUndefined();
+      const forgedCaller = appRouter.createCaller({
+        ...context,
+        db: store.getDatabaseClient(),
+        actor: forgedActor,
+      });
+      await expect(forgedCaller.printers.list()).rejects.toMatchObject({
+        code: "UNAUTHORIZED",
+        cause: { code: "AUTH_FAILED" },
+      });
+
+      const validContext = createContext(
+        {
+          req: { headers: { authorization: `Bearer ${admin.token}` } },
+          res: {},
+        } as unknown as CreateExpressContextOptions,
+        { resolveSessionActor: resolver },
+      );
+      const validCaller = appRouter.createCaller({
+        ...validContext,
+        db: store.getDatabaseClient(),
+      });
+      await expect(validCaller.printers.list()).resolves.toEqual([]);
+    } finally {
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
+  });
+
   it("rechaza con UNAUTHORIZED un token inválido", async () => {
     const { store, resolver } = createStoreWithSessions();
     const caller = callerWithHeaders(store, resolver, {

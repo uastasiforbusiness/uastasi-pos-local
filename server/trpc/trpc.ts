@@ -88,8 +88,13 @@ function bearerToken(req: TrpcContext["req"]): string | null {
   return token ? token : null;
 }
 
-/** Identidad inyectada por pruebas (`createCaller`); nunca desde headers HTTP. */
+/**
+ * Identidad inyectada por pruebas/composición (`createCaller`); nunca desde
+ * headers HTTP. En producción esta vía queda deshabilitada: la única fuente de
+ * identidad es el Bearer token resuelto contra el store de sesiones (`F2-14`).
+ */
 function actorFromInjectedContext(ctx: TrpcContext): Actor | null {
+  if (process.env.NODE_ENV === "production") return null;
   const direct = ctx.actor;
   if (!direct?.id || !direct.role || !isRole(direct.role)) return null;
   return { id: direct.id, name: direct.name ?? direct.id, role: direct.role as Role };
