@@ -151,6 +151,31 @@ describe("PrintWorker reintentos y fallback", () => {
     expect(statuses).toEqual(["retry", "retry", "retry", "retry", "dead_letter", "queued", "done"]);
   });
 
+  it("crea un único job de fallback con banner y bytes originales", async () => {
+    const primary = printer("prn-a", "10.0.0.10", { name: "Cocina" });
+    const fallback = printer("prn-b", "10.0.0.11", { name: "Caja", isDefaultFallback: true });
+    const mock = createMockSocketFactory(async (_data, index) => {
+      if (mock.connections[index].host === primary.ip) throw new Error("ECONNREFUSED");
+    });
+    const { repo, worker } = setup([primary, fallback], mock.factory);
+
+    enqueue(repo, "prn-a", "cmd-1", "comanda original");
+    worker.processPending();
+    await worker.drain();
+
+    const fallbackJobs = repo.listByPrinter("prn-b");
+    expect(fallbackJobs).toHaveLength(1);
+    expect(fallbackJobs[0].status).toBe("done");
+    expect(fallbackJobs[0].payload.textPreview.startsWith("⚠ FALLBACK: Cocina")).toBe(true);
+
+    const sent = mock.connections.filter((connection) => connection.host === fallback.ip);
+    expect(sent).toHaveLength(1);
+    const written = Buffer.concat(sent[0].written).toString("latin1");
+    expect(written).toContain("! FALLBACK: Cocina");
+    expect(written).toContain("comanda original");
+    expect(written.indexOf("FALLBACK")).toBeLessThan(written.indexOf("comanda original"));
+  });
+
   it("no encadena fallback de fallback", async () => {
     const primary = printer("prn-a", "10.0.0.10");
     const fallback = printer("prn-b", "10.0.0.11", { isDefaultFallback: true });
@@ -193,5 +218,37 @@ describe("PrintWorker reintentos y fallback", () => {
     expect(row?.status).toBe("retry");
     expect(row?.attempts).toBe(1);
     expect(row?.nextAttemptAt).toBe(new Date(NOW.getTime() + 5_000).toISOString());
+  });
+
+  it("respeta la secuencia exacta de backoff 5/15/60/300 s", async () => {
+    let now = new Date(NOW);
+    const failing = printer("prn-a", "10.0.0.10");
+    const mock = createMockSocketFactory(async () => {
+      throw new Error("ECONNREFUSED");
+    });
+    const repo = new PrintJobsRepo(createTestDatabase(), () => now);
+    repo.ensureSchema();
+    const worker = new PrintWorker({
+      repo,
+      printers: createInMemoryPrinterRegistry([failing]),
+      events: new PrintEvents(),
+      connect: mock.factory,
+      clock: () => now,
+    });
+    const jobId = enqueue(repo, "prn-a", "cmd-1", "ticket", now.toISOString());
+
+    for (const delayMs of [5_000, 15_000, 60_000, 300_000]) {
+      worker.processPending();
+      await worker.drain();
+      const row = repo.getById(jobId);
+      expect(row?.status).toBe("retry");
+      expect(row?.nextAttemptAt).toBe(new Date(now.getTime() + delayMs).toISOString());
+      now = new Date(now.getTime() + delayMs);
+    }
+
+    worker.processPending();
+    await worker.drain();
+    expect(repo.getById(jobId)?.status).toBe("dead_letter");
+    expect(repo.getById(jobId)?.attempts).toBe(5);
   });
 });

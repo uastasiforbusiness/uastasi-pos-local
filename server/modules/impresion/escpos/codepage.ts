@@ -34,6 +34,8 @@ const ASCII_FALLBACK: Record<string, string> = {
   "\u2014": "-",
   "\u2026": "...",
   "\u00a0": " ",
+  // Aviso de fallback de impresión: Latin-1 no tiene ⚠.
+  "\u26a0": "!",
 };
 
 /**
