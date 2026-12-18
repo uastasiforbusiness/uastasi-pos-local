@@ -1,15 +1,16 @@
 import { defineConfig } from "drizzle-kit";
 
-const connectionString = process.env.DATABASE_URL;
-if (!connectionString) {
-  throw new Error("DATABASE_URL is required to run drizzle commands");
+function resolveDatabasePath(): string {
+  const candidate = process.env.POS_DATA_FILE || "data/uastasi-pos.local.db";
+  if (candidate === ":memory:") return candidate;
+  return candidate.endsWith(".json") ? candidate.replace(/\.json$/i, ".db") : candidate;
 }
 
 export default defineConfig({
   schema: "./drizzle/schema.ts",
   out: "./drizzle",
-  dialect: "mysql",
+  dialect: "sqlite",
   dbCredentials: {
-    url: connectionString,
+    url: resolveDatabasePath(),
   },
 });

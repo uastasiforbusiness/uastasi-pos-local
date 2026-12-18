@@ -1,12 +1,7 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { basename, dirname, resolve } from "node:path";
-
-type SqliteStatement = { get: () => unknown; run: (...params: unknown[]) => unknown };
-type SqliteDatabase = { exec: (sql: string) => void; prepare: (sql: string) => SqliteStatement; close: () => void };
-const require = createRequire(import.meta.url);
-const { DatabaseSync } = require("node:sqlite") as { DatabaseSync: new (path: string) => SqliteDatabase };
+import { openDatabase, type PosDbClient } from "../db/client";
 
 export type Role = "admin" | "cashier" | "waiter" | "kitchen" | "courier";
 export type Station = "kitchen" | "bar";
@@ -303,7 +298,7 @@ export class LocalPosStore {
   private sessions = new Map<string, string>();
   private readonly dataPath: string;
   private readonly legacyJsonPath: string;
-  private db: SqliteDatabase | null = null;
+  private client: PosDbClient | null = null;
   private readonly startedAt = now();
   private connectedStations = 0;
   private serverPort = 3000;
@@ -314,13 +309,13 @@ export class LocalPosStore {
   }
 
   close() {
-    this.db?.close();
-    this.db = null;
+    this.client?.close();
+    this.client = null;
   }
 
   initialize() {
     this.openDatabase();
-    const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
+    const saved = this.client!.connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     let recoveredFromCorruptState = false;
     if (saved?.payload) {
       try { this.data = this.normalizeData(JSON.parse(saved.payload) as Data); return; }
@@ -348,22 +343,15 @@ export class LocalPosStore {
   }
 
   private persist() {
-    if (!this.db) this.openDatabase();
-    this.db!.exec("BEGIN IMMEDIATE");
-    try {
-      this.db!.prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updatedAt = excluded.updatedAt").run(JSON.stringify(this.data), now());
-      this.db!.exec("COMMIT");
-    } catch (error) {
-      this.db!.exec("ROLLBACK");
-      throw error;
-    }
+    if (!this.client) this.openDatabase();
+    this.client!.withTransaction(({ connection }) => {
+      connection.prepare("INSERT INTO pos_state (id, payload, updatedAt) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload, updatedAt = excluded.updatedAt").run(JSON.stringify(this.data), now());
+    });
   }
 
   private openDatabase() {
-    mkdirSync(dirname(this.dataPath), { recursive: true });
-    this.db = new DatabaseSync(this.dataPath);
-    this.db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;");
-    this.db.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
+    this.client = openDatabase(this.dataPath);
+    this.client.connection.exec("CREATE TABLE IF NOT EXISTS pos_state (id INTEGER PRIMARY KEY CHECK (id = 1), payload TEXT NOT NULL, updatedAt TEXT NOT NULL)");
   }
 
   private loadLegacyJson(): Data | null {
@@ -472,10 +460,10 @@ export class LocalPosStore {
 
   createBackup(employeeId: string) {
     const actor = this.hasRole(employeeId, ["admin"]);
-    if (!this.db) throw new Error("La base local todavía no está disponible.");
+    if (!this.client) throw new Error("La base local todavía no está disponible.");
     const backupDirectory = resolve(dirname(this.dataPath), "backups");
     mkdirSync(backupDirectory, { recursive: true });
-    this.db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
+    this.client.connection.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     const fileName = `uastasi-pos-${now().replace(/[:.]/g, "-")}.db`;
     copyFileSync(this.dataPath, resolve(backupDirectory, fileName));
     this.audit(actor.name, "RESPALDO", `Creó el respaldo ${fileName}.`);
@@ -498,11 +486,11 @@ export class LocalPosStore {
     if (!safeFileName.endsWith(".db") || safeFileName !== fileName) throw new Error("El respaldo seleccionado no es válido.");
     const backupPath = resolve(dirname(this.dataPath), "backups", safeFileName);
     if (!existsSync(backupPath)) throw new Error("El respaldo ya no está disponible.");
-    this.db?.close();
-    this.db = null;
+    this.client?.close();
+    this.client = null;
     copyFileSync(backupPath, this.dataPath);
     this.openDatabase();
-    const saved = this.db!.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
+    const saved = this.client!.connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     if (!saved?.payload) throw new Error("El respaldo no contiene datos válidos.");
     this.data = this.normalizeData(JSON.parse(saved.payload) as Data);
     this.sessions.clear();
