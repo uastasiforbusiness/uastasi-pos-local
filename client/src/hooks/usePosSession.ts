@@ -33,7 +33,7 @@ import { trpc } from "@/lib/trpc";
 const SESSION_STORAGE_KEY = "uastasi-local-session";
 
 export type PosSessionEmployee = Pick<Employee, "id" | "name" | "role" | "active"> & {
-  hourlyRate?: number;
+  hourlyRateCents?: number;
 };
 
 export type PosSession = {

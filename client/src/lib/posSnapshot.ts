@@ -7,7 +7,7 @@
  * conversiones de dinero sueltas (RT-13).
  */
 
-import { toCents, roundHalfUp } from "@shared/money";
+import { roundHalfUp } from "@shared/money";
 import {
   ROLES,
   STATIONS,
@@ -38,7 +38,7 @@ export type SnapshotSettings = {
   /** Fracción decimal legacy (0.16 = 16 %). */
   taxRate: number;
   currency: string;
-  deliveryFee: number;
+  deliveryFeeCents: number;
   features: SnapshotFeatureFlags;
   setupCompleted: boolean;
   ticketDisclaimer: string;
@@ -49,7 +49,7 @@ export const DEFAULT_SNAPSHOT_SETTINGS: SnapshotSettings = {
   businessName: "Uastasi POS Local",
   taxRate: 0.16,
   currency: "MXN",
-  deliveryFee: 0,
+  deliveryFeeCents: 0,
   features: {
     tables: true,
     delivery: true,
@@ -69,9 +69,7 @@ export type SnapshotProduct = {
   type?: "sellable" | "ingredient";
   category?: string;
   categoryId?: string;
-  price?: number;
   priceCents?: number;
-  cost?: number;
   costCents?: number;
   stock?: number;
   minStock?: number;
@@ -106,10 +104,9 @@ export type SnapshotOrderItem = {
   productId: string;
   name: string;
   qty: number;
-  price?: number;
   priceCents?: number;
-  cost?: number;
   costCents?: number;
+  taxRatePct?: number;
   note?: string;
 };
 
@@ -147,7 +144,6 @@ export type SnapshotDelivery = {
   zoneId?: string | null;
   status: DeliveryStatus;
   courierId?: string | null;
-  fee?: number;
   feeCents?: number;
   promisedAt?: string | null;
   paymentStatus?: PaymentStatus;
@@ -198,11 +194,6 @@ export type InventoryMovementView = {
   createdAt: string;
 };
 
-function safeToCents(value: unknown): number {
-  const pesos = Number(value ?? 0);
-  return Number.isFinite(pesos) ? toCents(pesos) : 0;
-}
-
 function normalizeStation(value: unknown): Station {
   return value === "bar" ? "bar" : "kitchen";
 }
@@ -251,7 +242,10 @@ export function snapshotSettings(snapshot: PosSnapshot | null): SnapshotSettings
     businessName: typeof raw.businessName === "string" ? raw.businessName : DEFAULT_SNAPSHOT_SETTINGS.businessName,
     taxRate: typeof raw.taxRate === "number" ? raw.taxRate : DEFAULT_SNAPSHOT_SETTINGS.taxRate,
     currency: typeof raw.currency === "string" ? raw.currency : DEFAULT_SNAPSHOT_SETTINGS.currency,
-    deliveryFee: typeof raw.deliveryFee === "number" ? raw.deliveryFee : DEFAULT_SNAPSHOT_SETTINGS.deliveryFee,
+    deliveryFeeCents:
+      typeof raw.deliveryFeeCents === "number" && Number.isSafeInteger(raw.deliveryFeeCents)
+        ? raw.deliveryFeeCents
+        : DEFAULT_SNAPSHOT_SETTINGS.deliveryFeeCents,
     features: { ...DEFAULT_SNAPSHOT_SETTINGS.features, ...features },
     setupCompleted: typeof raw.setupCompleted === "boolean" ? raw.setupCompleted : true,
     ticketDisclaimer: typeof raw.ticketDisclaimer === "string" ? raw.ticketDisclaimer : "",
@@ -267,7 +261,7 @@ export function snapshotTaxRatePct(snapshot: PosSnapshot | null): number {
 }
 
 export function snapshotDeliveryFeeCents(snapshot: PosSnapshot | null): number {
-  return safeToCents(snapshotSettings(snapshot).deliveryFee);
+  return snapshotSettings(snapshot).deliveryFeeCents;
 }
 
 export function snapshotProducts(snapshot: PosSnapshot | null): PosProductView[] {
@@ -286,11 +280,11 @@ export function snapshotProducts(snapshot: PosSnapshot | null): PosProductView[]
       priceCents:
         typeof source.priceCents === "number" && Number.isSafeInteger(source.priceCents)
           ? source.priceCents
-          : safeToCents(source.price),
+          : 0,
       costCents:
         typeof source.costCents === "number" && Number.isSafeInteger(source.costCents)
           ? source.costCents
-          : safeToCents(source.cost),
+          : 0,
       stock: Number.isFinite(Number(source.stock)) ? Number(source.stock) : 0,
       minStock: Number.isFinite(Number(source.minStock)) ? Number(source.minStock) : 0,
       station,
@@ -316,11 +310,11 @@ export function ordersFromSnapshot(snapshot: PosSnapshot | null): Order[] {
       const unitPriceCents =
         typeof item.priceCents === "number" && Number.isSafeInteger(item.priceCents)
           ? item.priceCents
-          : safeToCents(item.price);
+          : 0;
       const unitCostCents =
         typeof item.costCents === "number" && Number.isSafeInteger(item.costCents)
           ? item.costCents
-          : safeToCents(item.cost);
+          : 0;
       return {
         id: `${source.id}-item-${index}`,
         orderId: source.id,
@@ -330,7 +324,7 @@ export function ordersFromSnapshot(snapshot: PosSnapshot | null): Order[] {
         qty: Number(item.qty) || 0,
         unitPriceCents,
         unitCostCents,
-        taxRatePct,
+        taxRatePct: typeof item.taxRatePct === "number" ? item.taxRatePct : taxRatePct,
         station: normalizeStation(source.station),
         note: item.note ?? null,
         createdAt: source.createdAt,
@@ -379,7 +373,7 @@ export function deliveriesFromSnapshot(snapshot: PosSnapshot | null): Delivery[]
     feeCents:
       typeof source.feeCents === "number" && Number.isSafeInteger(source.feeCents)
         ? source.feeCents
-        : safeToCents(source.fee),
+        : 0,
     promisedAt: source.promisedAt ?? null,
     paymentStatus: isPaymentStatus(source.paymentStatus) ? source.paymentStatus : "unpaid",
     paymentMethod: isPaymentMethod(source.paymentMethod) ? source.paymentMethod : null,
