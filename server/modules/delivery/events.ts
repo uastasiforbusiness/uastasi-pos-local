@@ -23,3 +23,14 @@ export type DeliveryEvent = {
   type: typeof DeliveryEvents.DeliveryUpdated;
   payload: DeliveryUpdatedPayload;
 };
+
+export type DeliveryEventListener = (event: DeliveryEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class DeliveryEventEmitter {
+  constructor(private readonly listener?: DeliveryEventListener) {}
+
+  deliveryUpdated(payload: DeliveryUpdatedPayload): void {
+    this.listener?.({ type: DeliveryEvents.DeliveryUpdated, payload });
+  }
+}
