@@ -18,6 +18,7 @@ import {
   OnboardingSection,
   PaymentsSection,
   PrintersSection,
+  PrintersSectionConnected,
   ProfileSection,
   ReportsSection,
   SecuritySection,
@@ -149,7 +150,7 @@ export default function SettingsPage({
       case "tables": return <TablesSection {...sections.tables} />;
       case "staff": return <StaffSection {...sections.staff} />;
       case "catalog": return <CatalogSection {...sections.catalog} />;
-      case "printers": return <PrintersSection {...sections.printers} />;
+      case "printers": return <PrintersSectionConnected {...sections.printers} />;
       case "delivery": return <DeliverySection {...sections.delivery} />;
       case "payments": return <PaymentsSection {...sections.payments} />;
       case "security": return <SecuritySection {...sections.security} />;

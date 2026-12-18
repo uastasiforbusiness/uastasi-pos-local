@@ -1,5 +1,15 @@
-import type { SettingsSectionAdapters } from "./index";
+import { useMemo } from "react";
+import { trpc } from "@/lib/trpc";
+
 import type { CommandContext, SettingsAction, SettingsMutation } from "./contracts";
+import type { SettingsSectionAdapters } from "./index";
+import type {
+  PrinterForm,
+  PrinterRouteForm,
+  PrintJobRow,
+  PrinterRow,
+  PrintersSectionProps,
+} from "./sections/PrintersSection";
 
 /**
  * Adaptadores provisionales para el shell administrativo.
@@ -30,6 +40,270 @@ function stubCommand(section: string): (id: string, context: CommandContext) => 
   return async () => {
     throw unavailable(section);
   };
+}
+
+const STATION_OPTIONS = [
+  { id: "kitchen", label: "Cocina" },
+  { id: "bar", label: "Barra" },
+  { id: "cashier", label: "Caja" },
+  { id: "expo", label: "Expeditor" },
+] as const;
+
+const CODÉPAGES_UI = ["PC858", "CP850", "WPC1252"];
+
+type StatusTone = PrinterRow["statusTone"];
+
+function stationLabel(station: string): string {
+  return STATION_OPTIONS.find(option => option.id === station)?.label ?? station;
+}
+
+function printerStatusMeta(active: boolean, status: string | undefined): Pick<PrinterRow, "statusLabel" | "statusTone"> {
+  if (!active) return { statusLabel: "Inactiva", statusTone: "neutral" };
+  switch (status) {
+    case "online":
+      return { statusLabel: "En línea", statusTone: "success" };
+    case "offline":
+      return { statusLabel: "Sin conexión", statusTone: "danger" };
+    case "no_paper":
+      return { statusLabel: "Sin papel", statusTone: "warning" };
+    case "open_cover":
+      return { statusLabel: "Tapa abierta", statusTone: "warning" };
+    case "cutter_error":
+      return { statusLabel: "Error de cuchilla", statusTone: "danger" };
+    case "unknown":
+      return { statusLabel: "Sin datos", statusTone: "neutral" };
+    default:
+      return { statusLabel: "Consultando…", statusTone: "neutral" };
+  }
+}
+
+function jobStatusMeta(status: string): { statusLabel: string; statusTone: StatusTone } {
+  switch (status) {
+    case "queued":
+      return { statusLabel: "En cola", statusTone: "info" };
+    case "printing":
+      return { statusLabel: "Imprimiendo", statusTone: "info" };
+    case "retry":
+      return { statusLabel: "Reintento", statusTone: "warning" };
+    case "failed":
+      return { statusLabel: "Fallido", statusTone: "danger" };
+    case "dead_letter":
+      return { statusLabel: "Dead letter", statusTone: "danger" };
+    case "done":
+      return { statusLabel: "Impreso", statusTone: "success" };
+    default:
+      return { statusLabel: status, statusTone: "neutral" };
+  }
+}
+
+const DOCUMENT_LABELS: Record<string, string> = {
+  order_delta: "Comanda delta",
+  void_ticket: "Anulación",
+  expo_ticket: "Expo",
+  sale_ticket: "Ticket de venta",
+  delivery_ticket: "Ticket delivery",
+  test_print: "Prueba de impresión",
+};
+
+/**
+ * Adaptador tRPC de la sección 7 (`docs/modulo-configuracion.md` §8.7, §9.5).
+ *
+ * La UI solo presenta el estado que devuelve el servidor y envía comandos con
+ * `commandId`; el ruteo, validaciones y auditoría viven en los servicios.
+ */
+export function useTrpcPrintersAdapter(fallback?: PrintersSectionProps): PrintersSectionProps {
+  const utils = trpc.useUtils();
+  const printersQuery = trpc.printers.list.useQuery(undefined, {
+    refetchInterval: 15_000,
+    retry: false,
+  });
+  const routesQuery = trpc.printerRoutes.list.useQuery({}, {
+    refetchInterval: 15_000,
+    retry: false,
+  });
+  const jobsQuery = trpc.printJobs.list.useQuery({}, {
+    refetchInterval: 5_000,
+    retry: false,
+  });
+
+  const printerList = printersQuery.data ?? [];
+  const statusQueries = trpc.useQueries(t =>
+    printerList.map(printer =>
+      t.printers.status({ id: printer.id }, { refetchInterval: 30_000, retry: false }),
+    ),
+  );
+
+  const createPrinter = trpc.printers.create.useMutation();
+  const updatePrinter = trpc.printers.update.useMutation();
+  const deactivatePrinter = trpc.printers.deactivate.useMutation();
+  const testPrinter = trpc.printers.test.useMutation();
+  const setRoute = trpc.printerRoutes.set.useMutation();
+  const deleteRoute = trpc.printerRoutes.delete.useMutation();
+  const retryJob = trpc.printJobs.retry.useMutation();
+
+  const routeList = routesQuery.data ?? [];
+  const categoryOptions = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const category of fallback?.data.categories ?? []) names.set(category.id, category.name);
+    for (const route of routeList) {
+      if (route.categoryId && !names.has(route.categoryId)) names.set(route.categoryId, route.categoryId);
+    }
+    return Array.from(names, ([id, name]) => ({ id, name }));
+  }, [fallback?.data.categories, routeList]);
+
+  const refresh = async () => {
+    await Promise.all([
+      utils.printers.list.invalidate(),
+      utils.printerRoutes.list.invalidate(),
+      utils.printJobs.list.invalidate(),
+      utils.printers.status.invalidate(),
+    ]);
+  };
+
+  const printerById = new Map(printerList.map(printer => [printer.id, printer]));
+  const statusByPrinter = new Map(
+    printerList.map((printer, index) => {
+      const query = statusQueries[index];
+      const status = query?.data?.status ?? (query?.error ? "unknown" : undefined);
+      return [printer.id, status];
+    }),
+  );
+
+  const printers: PrinterRow[] = printerList.map(printer => {
+    const meta = printerStatusMeta(printer.active, statusByPrinter.get(printer.id));
+    return {
+      id: printer.id,
+      name: printer.name,
+      ipAddress: printer.ip,
+      port: printer.port,
+      station: printer.station,
+      widthMm: printer.paperWidthMm,
+      codepage: printer.codepage,
+      supportsDleEot: printer.supportsDleEot,
+      defaultFallback: printer.isDefaultFallback,
+      active: printer.active,
+      ...meta,
+    };
+  });
+
+  const routes: PrintersSectionProps["data"]["routes"] = routeList.map(route => {
+    const printer = printerById.get(route.printerId);
+    const category = route.categoryId
+      ? categoryOptions.find(option => option.id === route.categoryId)?.name ?? route.categoryId
+      : "Ruta base";
+    return {
+      id: route.id,
+      station: route.station,
+      categoryId: route.categoryId ?? "",
+      printerId: route.printerId,
+      priority: route.priority,
+      stationLabel: stationLabel(route.station),
+      categoryLabel: category,
+      printerName: printer?.name ?? route.printerId,
+      active: printer?.active ?? false,
+    };
+  });
+
+  const jobs: PrintJobRow[] = (jobsQuery.data ?? [])
+    .filter(job => job.status !== "done")
+    .map(job => {
+      const statusMeta = jobStatusMeta(job.status);
+      const documentLabel = DOCUMENT_LABELS[job.documentType] ?? job.documentType;
+      return {
+        id: job.id,
+        documentLabel: `${documentLabel} · ${job.documentId}`,
+        printerName: printerById.get(job.printerId)?.name ?? job.printerId,
+        statusLabel: statusMeta.statusLabel,
+        statusTone: statusMeta.statusTone,
+        attempts: job.attempts,
+        canReprint: job.status === "dead_letter" || job.status === "failed",
+      };
+    });
+
+  const firstError = printersQuery.error ?? routesQuery.error ?? jobsQuery.error;
+  const isSaving =
+    createPrinter.isPending ||
+    updatePrinter.isPending ||
+    deactivatePrinter.isPending ||
+    testPrinter.isPending ||
+    setRoute.isPending ||
+    deleteRoute.isPending ||
+    retryJob.isPending;
+
+  return {
+    data: {
+      printers,
+      routes,
+      jobs,
+      stations: [...STATION_OPTIONS],
+      categories: categoryOptions,
+      codepages: CODÉPAGES_UI,
+    },
+    isLoading:
+      (printersQuery.isLoading && !printersQuery.data) ||
+      (routesQuery.isLoading && !routesQuery.data) ||
+      (jobsQuery.isLoading && !jobsQuery.data),
+    isSaving,
+    error: firstError ? firstError.message : null,
+    onSavePrinter: async (form: PrinterForm, context: CommandContext) => {
+      const payload = {
+        commandId: context.commandId,
+        name: form.name,
+        ipAddress: form.ipAddress,
+        port: form.port,
+        station: form.station,
+        paperWidthMm: form.widthMm,
+        codepage: form.codepage,
+        supportsDleEot: form.supportsDleEot,
+        isDefaultFallback: form.defaultFallback,
+      };
+      if (form.id) await updatePrinter.mutateAsync({ ...payload, id: form.id });
+      else await createPrinter.mutateAsync(payload);
+      await refresh();
+    },
+    onSaveRoute: async (form: PrinterRouteForm, context: CommandContext) => {
+      await setRoute.mutateAsync({
+        commandId: context.commandId,
+        station: form.station,
+        categoryId: form.categoryId || null,
+        printerId: form.printerId,
+        priority: form.priority,
+      });
+      await refresh();
+    },
+    onTestPrinter: async (id: string, context: CommandContext) => {
+      await testPrinter.mutateAsync({ id, commandId: context.commandId });
+      await refresh();
+    },
+    onReprintJob: async (id: string, context: CommandContext) => {
+      await retryJob.mutateAsync({
+        id,
+        commandId: context.commandId,
+        reason: "Reimpresión manual desde Configuración",
+      });
+      await refresh();
+    },
+    onDeactivatePrinter: async (id: string, context: CommandContext) => {
+      await deactivatePrinter.mutateAsync({ id, commandId: context.commandId });
+      await refresh();
+    },
+    onDeactivateRoute: async (id: string, context: CommandContext) => {
+      await deleteRoute.mutateAsync({ id, commandId: context.commandId });
+      await refresh();
+    },
+  };
+}
+
+/** Hook compuesto para conectar la sección 7 sin tocar los demás stubs. */
+export function useTrpcSettingsAdapters(): SettingsSectionAdapters {
+  const printers = useTrpcPrintersAdapter();
+  return useMemo(
+    () => ({
+      ...createStubSettingsAdapters(),
+      printers,
+    }),
+    [printers],
+  );
 }
 
 export function createStubSettingsAdapters(): SettingsSectionAdapters {

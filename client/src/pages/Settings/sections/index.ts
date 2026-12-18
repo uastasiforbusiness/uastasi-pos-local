@@ -8,6 +8,7 @@ export { NetworkSection, type NetworkSectionProps } from "./NetworkSection";
 export { OnboardingSection, type OnboardingSectionProps, type OnboardingItem } from "./OnboardingSection";
 export { PaymentsSection, type PaymentsSectionProps, type PaymentsForm } from "./PaymentsSection";
 export { PrintersSection, type PrintersSectionProps, type PrinterForm, type PrinterRouteForm } from "./PrintersSection";
+export { PrintersSectionConnected } from "./PrintersSectionConnected";
 export { ProfileSection, type ProfileSectionProps, type ProfileForm, type FeatureSetting } from "./ProfileSection";
 export { ReportsSection, type ReportsSectionProps, type ReportThresholdsForm } from "./ReportsSection";
 export { SecuritySection, type SecuritySectionProps, type SecurityForm } from "./SecuritySection";
