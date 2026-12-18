@@ -538,7 +538,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 4. Arrancar el servidor y confirmar `system.health.migration.status` distinto de `diverged` y `v2_completed_at`/`v2_payload_sha256` actualizados.
 5. Si la re-migración falla, restaurar el respaldo `.bak`/`pre-migration-*.db` y reportar `MIGRATION_FAILED`.
 
-**Nota de moneda / frontera legado:** el blob v1 guarda precios como números decimales sin moneda. Para el piloto se interpretan como MXN y se convierten a centavos con redondeo `half-up` (`shared/money.ts`). Mientras el store legado siga escribiendo el blob, sus cálculos de ventas, caja y reportes se hacen en centavos enteros y solo se serializan a pesos decimales en la frontera del blob/UI; los campos monetarios decimales restantes del blob y de la UI se eliminarán en el ticket explícito **F2-16** (F2-03 no se cierra hasta entonces). Documentar esta decisión en el acta de migración.
+**Nota de moneda / frontera legado (F2-16):** el blob v1 histórico guarda importes como pesos decimales; el migrador los interpreta como MXN y los convierte a centavos con `toCents`/`roundHalfUp` (`shared/money.ts`). El store actual persiste su propio blob con `moneyVersion: 2` y todos los campos monetarios en centavos enteros (`*Cents`), sin floats; al leer un blob histórico hace la conversión de frontera una sola vez. El migrador reconoce ambos formatos: v1 decimal (conversión `half-up`) y el blob actual en centavos (reconstrucción exacta, preservando `taxRatePct` congelado por línea). La UI consume centavos y solo formatea con `formatMoney`. Cierra **F2-16** y con ello **F2-03**.
 
 ---
 

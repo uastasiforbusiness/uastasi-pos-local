@@ -88,7 +88,7 @@
 
 **Verificación adicional de F2-11:** medir líneas de cobros, inventario y permisos con un proveedor de cobertura aprobado. La revisión por casos límite y el resultado de la suite están en `todo.md`.
 
-**Estado parcial (18 dic 2026):** **F2-03** y **F2-07** siguen abiertos. F2-03 avanzó en los cálculos del store legado (centavos con `shared/money.ts`, serialización decimal solo en la frontera del blob v1), pero los campos decimales restantes del blob/UI se trasladan al ticket explícito **F2-16**. F2-07 avanzó con hash de payload en `processed_commands` (`CONFLICT` + auditoría ante payload distinto), cobertura del router `printers` y generación/preservación de `commandId` en el cliente; falta aplicarlo a todos los comandos/servicios críticos. F2-12 recibió respaldo `.bak`, guardas `--force`, no-op por hash y dedupe de stock; F2-15 extendió el bloqueo de identidad forjada a `ctx.actor` en producción. Comandos y resultados en `todo.md`.
+**Estado parcial (18 dic 2026):** **F2-07** sigue abierto. **F2-03 quedó cerrado con F2-16:** el blob del store persiste importes en centavos enteros (`moneyVersion: 2`), las comandas y ventas congelan precio/costo/IVA por línea, el migrador v1→v2 conserva la conversión `half-up` para blobs decimales históricos y la UI usa `formatMoney` sin campos flotantes. F2-07 avanzó con hash de payload en `processed_commands` (`CONFLICT` + auditoría ante payload distinto), cobertura del router `printers` y generación/preservación de `commandId` en el cliente; falta aplicarlo a todos los comandos/servicios críticos. F2-12 recibió respaldo `.bak`, guardas `--force`, no-op por hash y dedupe de stock; F2-15 extendió el bloqueo de identidad forjada a `ctx.actor` en producción. Comandos y resultados en `todo.md`.
 
 ---
 
