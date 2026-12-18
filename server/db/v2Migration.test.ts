@@ -18,6 +18,7 @@ import {
   STOCK_RECONCILIATION_REASON,
 } from "./migrations/v2MigrationMapping";
 import { LocalPosStore } from "../pos/store";
+import { toCents } from "../../shared/money";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => {
@@ -519,13 +520,13 @@ describe("Migración automática v1→v2 (F2-02)", () => {
     ]);
 
     const salesSum = db
-      .prepare("SELECT COALESCE(SUM(total_cents), 0) AS total FROM sales")
-      .get() as { total: number };
+      .prepare("SELECT COALESCE(SUM(total_cents), 0) AS total_cents FROM sales")
+      .get() as { total_cents: number };
     const expectedSalesCents = blob.sales.reduce(
-      (sum, sale) => sum + Math.round(sale.total * 100),
+      (sum, sale) => sum + toCents(sale.total),
       0,
     );
-    expect(numberValue(salesSum, "total")).toBe(expectedSalesCents);
+    expect(numberValue(salesSum, "total_cents")).toBe(expectedSalesCents);
     expect(expectedSalesCents).toBe(27956);
     const sale = db
       .prepare("SELECT shift_id, subtotal_cents, tax_cents, total_cents, cost_cents FROM sales WHERE id = 'sale-1'")
@@ -623,6 +624,80 @@ describe("Migración automática v1→v2 (F2-02)", () => {
       employee_id: "emp-cashier",
       check_out: "2026-12-18T12:00:00.000Z",
     });
+  });
+
+  it("aplica half-up al migrar importes con fracción de centavo (19.999 → 2000)", () => {
+    const blob = realisticLegacyBlob();
+    blob.sales[0]!.total = 19.999;
+    blob.sales[0]!.subtotal = 19.999;
+    blob.sales[0]!.tax = 0;
+    blob.sales[0]!.cost = 0;
+    blob.sales[0]!.payments = [{ method: "cash", amount: 19.999 }];
+    const { client } = createLegacyDatabase(blob);
+
+    expect(migrateV1ToV2(client).status).toBe("migrated");
+    const sale = client.connection
+      .prepare(
+        "SELECT total_cents, subtotal_cents, tax_cents, cost_cents FROM sales WHERE id = 'sale-1'",
+      )
+      .get() as Record<string, unknown>;
+    expect(sale).toEqual({
+      total_cents: 2000,
+      subtotal_cents: 2000,
+      tax_cents: 0,
+      cost_cents: 0,
+    });
+    const payment = client.connection
+      .prepare("SELECT amount_cents FROM sale_payments WHERE sale_id = 'sale-1'")
+      .get() as { amount_cents: number };
+    expect(Number(payment.amount_cents)).toBe(2000);
+  });
+
+  it("migra un blob del store actual en centavos (moneyVersion 2) sin duplicar valores", () => {
+    const directory = createTempDirectory("uastasi-v2-cents-blob-");
+    const dbPath = join(directory, "pos.db");
+    const first = new LocalPosStore(dbPath);
+    stores.push(first);
+    first.initialize();
+    const admin = first.authenticate("1234");
+    first.completeInitialSetup(admin.employee.id, {
+      businessName: "Local centavos",
+      profile: "restaurant",
+      taxRate: 0.16,
+      deliveryFee: 15,
+      adminPin: "1234",
+      staff: [
+        { name: "Caja", role: "cashier", pin: "2222", hourlyRate: 5 },
+        { name: "Cocina", role: "kitchen", pin: "4444", hourlyRate: 4 },
+      ],
+    });
+    const storedBlob = JSON.parse(
+      String(
+        first
+          .getDatabaseClient()
+          .connection.prepare("SELECT payload FROM pos_state WHERE id = 1")
+          .get()!.payload,
+      ),
+    ) as Record<string, unknown>;
+    expect(storedBlob.moneyVersion).toBe(2);
+    first.close();
+
+    const second = new LocalPosStore(dbPath);
+    stores.push(second);
+    second.initialize();
+    const db = second.getDatabaseClient().connection;
+    const products = db.prepare("SELECT COUNT(*) AS count FROM products").get() as {
+      count: number;
+    };
+    expect(Number(products.count)).toBe(12);
+    const zone = db
+      .prepare("SELECT fee_cents FROM delivery_zones WHERE id = 'dz-general'")
+      .get() as { fee_cents: number };
+    expect(Number(zone.fee_cents)).toBe(1500);
+    const completed = db
+      .prepare("SELECT value FROM settings WHERE key = 'migration.v2_completed_at'")
+      .get() as { value: string };
+    expect(JSON.parse(completed.value)).toBeTruthy();
   });
 
   it("es idempotente: la segunda ejecución no hace nada con migration.v2_completed_at", () => {

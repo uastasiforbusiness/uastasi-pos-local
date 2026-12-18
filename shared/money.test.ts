@@ -62,6 +62,9 @@ describe("toCents", () => {
     expect(toCents(0.004)).toBe(0);
     expect(toCents(1.005)).toBe(101);
     expect(toCents(10.005)).toBe(1001);
+    expect(toCents(19.995)).toBe(2000);
+    expect(toCents(19.999)).toBe(2000);
+    expect(toCents(270.05)).toBe(27005);
     expect(toCents(123.456)).toBe(12346);
     expect(toCents(2.675)).toBe(268);
   });

@@ -75,6 +75,8 @@ const LegacyOrderItemSchema = z.object({
   qty: z.number().int().positive(),
   price: z.number().min(0),
   cost: z.number().min(0),
+  /** Presente en blobs nuevos con importes en centavos; v1 histórico no lo guarda. */
+  taxRatePct: z.number().int().min(0).max(100).optional(),
   note: z.string().nullable().optional(),
 });
 

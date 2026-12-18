@@ -16,6 +16,7 @@ import type { DatabaseSync as NodeDatabaseSync } from "node:sqlite";
 import type { SqliteDb } from "../sqlite";
 import { applyCoreSchema } from "../migrations";
 import { releaseSharedDatabase, type PosDbClient } from "../client";
+import { fromCents } from "../../../shared/money";
 import { createAuditService } from "../../modules/auditoria/service";
 import { LegacyStateSchema } from "./legacyV1Schema";
 import { LegacyV2Mapper, verifyMigratedData } from "./v2MigrationMapping";
@@ -77,6 +78,103 @@ function recordMigrationHealth(status: MigrationStatus, extra: Partial<Migration
 
 export function sha256Hex(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("hex");
+}
+
+type LooseRecord = Record<string, unknown>;
+
+function asRecord(value: unknown): LooseRecord {
+  return typeof value === "object" && value !== null ? (value as LooseRecord) : {};
+}
+
+function asArray(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+function numberFrom(value: unknown): number {
+  return Number(value);
+}
+
+/**
+ * Convierte un blob del store actual (`moneyVersion: 2`, importes en centavos)
+ * a la forma decimal histórica que consume `LegacyStateSchema` y el mapeador.
+ * La conversión numérica real sigue centralizada en `shared/money.ts` (`toCents`)
+ * dentro de `v2MigrationMapping`; este paso solo reconstruye la frontera v1.
+ */
+export function normalizeStoreCentsBlobToLegacyState(value: unknown): unknown {
+  const raw = asRecord(value);
+  const settings = asRecord(raw.settings);
+  return {
+    ...raw,
+    settings: {
+      ...settings,
+      deliveryFee: fromCents(numberFrom(settings.deliveryFeeCents)),
+    },
+    employees: asArray(raw.employees).map(entry => {
+      const source = asRecord(entry);
+      return { ...source, hourlyRate: fromCents(numberFrom(source.hourlyRateCents)) };
+    }),
+    products: asArray(raw.products).map(entry => {
+      const source = asRecord(entry);
+      return {
+        ...source,
+        price: fromCents(numberFrom(source.priceCents)),
+        cost: fromCents(numberFrom(source.costCents)),
+      };
+    }),
+    orders: asArray(raw.orders).map(entry => {
+      const source = asRecord(entry);
+      return {
+        ...source,
+        items: asArray(source.items).map(line => {
+          const item = asRecord(line);
+          return {
+            ...item,
+            price: fromCents(numberFrom(item.priceCents)),
+            cost: fromCents(numberFrom(item.costCents)),
+          };
+        }),
+      };
+    }),
+    deliveries: asArray(raw.deliveries).map(entry => {
+      const source = asRecord(entry);
+      return { ...source, fee: fromCents(numberFrom(source.feeCents)) };
+    }),
+    sales: asArray(raw.sales).map(entry => {
+      const source = asRecord(entry);
+      return {
+        ...source,
+        total: fromCents(numberFrom(source.totalCents)),
+        subtotal: fromCents(numberFrom(source.subtotalCents)),
+        tax: fromCents(numberFrom(source.taxCents)),
+        cost: fromCents(numberFrom(source.costCents)),
+        payments: asArray(source.payments).map(line => {
+          const payment = asRecord(line);
+          return { ...payment, amount: fromCents(numberFrom(payment.amountCents)) };
+        }),
+      };
+    }),
+    shifts: asArray(raw.shifts).map(entry => {
+      const source = asRecord(entry);
+      const countedRaw = source.countedCashCents;
+      const differenceRaw = source.differenceCents;
+      return {
+        ...source,
+        openingFloat: fromCents(numberFrom(source.openingFloatCents)),
+        countedCash:
+          countedRaw === null || countedRaw === undefined
+            ? null
+            : fromCents(numberFrom(countedRaw)),
+        difference:
+          differenceRaw === null || differenceRaw === undefined
+            ? null
+            : fromCents(numberFrom(differenceRaw)),
+      };
+    }),
+    cashMovements: asArray(raw.cashMovements).map(entry => {
+      const source = asRecord(entry);
+      return { ...source, amount: fromCents(numberFrom(source.amountCents)) };
+    }),
+  };
 }
 
 export class MigrationError extends Error {
@@ -341,7 +439,17 @@ export function migrateV1ToV2(
     return quarantineCorruptState(client, payload, timestamp);
   }
 
-  const validation = LegacyStateSchema.safeParse(parsedPayload);
+  let migrationCandidate = parsedPayload;
+  if (asRecord(parsedPayload).moneyVersion === 2) {
+    try {
+      migrationCandidate = normalizeStoreCentsBlobToLegacyState(parsedPayload);
+    } catch {
+      recordMigrationHealth("corrupt");
+      return quarantineCorruptState(client, payload, timestamp);
+    }
+  }
+
+  const validation = LegacyStateSchema.safeParse(migrationCandidate);
   if (!validation.success) {
     recordMigrationHealth("corrupt");
     return quarantineCorruptState(client, payload, timestamp);

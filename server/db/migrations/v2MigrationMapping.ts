@@ -123,9 +123,9 @@ export type MigrationAuditMetadata = {
 export function verifyMigratedData(db: SqliteDb, state: LegacyState): void {
   const expectedSalesCents = state.sales.reduce((sum, sale) => sum + toCents(sale.total), 0);
   const salesRow = db
-    .prepare("SELECT COALESCE(SUM(total_cents), 0) AS total FROM sales")
-    .get() as { total: number };
-  const actualSalesCents = Number(salesRow.total);
+    .prepare("SELECT COALESCE(SUM(total_cents), 0) AS total_cents FROM sales")
+    .get() as { total_cents: number };
+  const actualSalesCents = Number(salesRow.total_cents);
   if (actualSalesCents !== expectedSalesCents) {
     throw new Error(
       `Verificación de ventas falló: SQLite=${actualSalesCents}, blob=${expectedSalesCents}.`,
@@ -705,9 +705,9 @@ export class LegacyV2Mapper {
         item.qty,
         toCents(item.price),
         toCents(item.cost),
-        // Nota de auditoría: v1 no guarda la tasa de IVA por comanda; el histórico
-        // usa la tasa vigente en settings al momento de migrar (`ivaRatePct`).
-        this.ivaRatePct,
+        // Nota de auditoría: v1 no guarda la tasa de IVA por comanda; los blobs
+        // nuevos en centavos sí la traen congelada por línea y se preserva.
+        item.taxRatePct ?? this.ivaRatePct,
         order.station,
         item.note ?? null,
         order.createdAt,
