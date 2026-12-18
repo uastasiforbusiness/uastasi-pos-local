@@ -1,11 +1,25 @@
-const { app, BrowserWindow, dialog, Menu, shell } = require("electron");
+const { app, BrowserWindow, dialog, ipcMain, Menu, shell, utilityProcess } = require("electron");
 const { randomInt } = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
+const {
+  HARDENED_WEB_PREFERENCES,
+  decideWindowOpen,
+  isNavigationAllowed,
+  shouldAllowCertificateError,
+  validateIpcSender,
+} = require("./hardening.cjs");
+const { createServerWatchdog } = require("./watchdog.cjs");
 
 let runtime = null;
+let watchdog = null;
 let mainWindow = null;
+let isQuitting = false;
+
+function logHardening(message) {
+  console.warn(message);
+}
 
 function dataFilePath() {
   return path.join(app.getPath("userData"), "data", "uastasi-pos.local.db");
@@ -29,32 +43,54 @@ function initialPinInfo() {
   return { pin, created: true };
 }
 
-// Elimina el archivo con el PIN inicial en cuanto la instalación quedó activada
-// y deja un marcador sin datos sensibles para no regenerar PINes.
-function purgeInitialPinOnce(posStore) {
-  if (!posStore || !fs.existsSync(activationFilePath())) return;
-  try {
-    if (posStore.publicState().settings.setupCompleted) {
-      fs.unlinkSync(activationFilePath());
-      fs.writeFileSync(activationCompletedPath(), JSON.stringify({ completedAt: new Date().toISOString() }));
-    }
-  } catch {
-    // Si el servidor aún no responde, se reintenta en el siguiente intervalo.
-  }
+function serverProtocol() {
+  return runtime?.protocol === "https" ? "https" : "http";
 }
 
 function serverUrl() {
-  return runtime ? `http://127.0.0.1:${runtime.port}` : "http://127.0.0.1:3000";
+  return runtime
+    ? `${serverProtocol()}://127.0.0.1:${runtime.port}`
+    : "http://127.0.0.1:3000";
 }
 
 function lanUrls() {
   const addresses = [];
+  const protocol = serverProtocol();
   for (const addressesForInterface of Object.values(os.networkInterfaces())) {
     for (const address of addressesForInterface || []) {
-      if (address.family === "IPv4" && !address.internal) addresses.push(`http://${address.address}:${runtime?.port || 3000}`);
+      if (address.family === "IPv4" && !address.internal) {
+        addresses.push(`${protocol}://${address.address}:${runtime?.port || 3000}`);
+      }
     }
   }
   return addresses;
+}
+
+function preloadPath() {
+  return path.join(__dirname, "preload.cjs");
+}
+
+function wireWebContents(contents) {
+  contents.setWindowOpenHandler(({ url }) => {
+    const decision = decideWindowOpen(url, { log: logHardening });
+    if (decision.action === "allow") {
+      return {
+        action: "allow",
+        overrideBrowserWindowOptions: {
+          webPreferences: { ...HARDENED_WEB_PREFERENCES, preload: preloadPath() },
+        },
+      };
+    }
+    return { action: "deny" };
+  });
+  const blockExternalNavigation = (event, url) => {
+    if (!isNavigationAllowed(url, { log: logHardening })) event.preventDefault();
+  };
+  contents.on("will-navigate", blockExternalNavigation);
+  contents.on("will-redirect", blockExternalNavigation);
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+  contents.session.setPermissionRequestHandler((_webContents, _permission, callback) => callback(false));
+  contents.session.setPermissionCheckHandler(() => false);
 }
 
 function createWindow() {
@@ -65,8 +101,9 @@ function createWindow() {
     minHeight: 720,
     title: "Uastasi POS Local",
     backgroundColor: "#103b37",
-    webPreferences: { contextIsolation: true, nodeIntegration: false },
+    webPreferences: { ...HARDENED_WEB_PREFERENCES, preload: preloadPath() },
   });
+  wireWebContents(mainWindow.webContents);
   mainWindow.loadURL(serverUrl());
 }
 
@@ -101,37 +138,60 @@ function createMenu() {
   ]));
 }
 
+function serverChildEnv(initialPin) {
+  const appRoot = app.getAppPath();
+  const env = {
+    ...process.env,
+    NODE_ENV: "production",
+    UASTASI_EMBEDDED: "true",
+    UASTASI_APP_ROOT: appRoot,
+    POS_DATA_FILE: dataFilePath(),
+    // El servicio de onboarding/personal purga este archivo al completar o cambiar PIN.
+    UASTASI_INITIAL_PIN_FILE: activationFilePath(),
+    UASTASI_STATIC_DIR: path.join(appRoot, "dist", "public"),
+  };
+  if (initialPin.pin) env.UASTASI_INITIAL_ADMIN_PIN = initialPin.pin;
+  return env;
+}
+
 async function startLocalPos() {
   const appRoot = app.getAppPath();
   const initialPin = initialPinInfo();
-  process.env.NODE_ENV = "production";
-  process.env.UASTASI_EMBEDDED = "true";
-  if (initialPin.pin) process.env.UASTASI_INITIAL_ADMIN_PIN = initialPin.pin;
-  process.env.POS_DATA_FILE = dataFilePath();
-  // El servicio de onboarding/personal purga este archivo al completar o cambiar PIN.
-  process.env.UASTASI_INITIAL_PIN_FILE = activationFilePath();
-  process.env.UASTASI_STATIC_DIR = path.join(appRoot, "dist", "public");
-  fs.mkdirSync(path.dirname(process.env.POS_DATA_FILE), { recursive: true });
-  let serverModule;
-  try {
-    serverModule = await import(path.join(appRoot, "dist", "index.js"));
-  } catch (error) {
-    // Instalación sin los archivos del servidor: mensaje claro en vez del stack crudo.
-    const detail = String(error?.code) === "ERR_MODULE_NOT_FOUND"
-      ? "Faltan archivos del servidor local (dist/index.js). Reinstala Uastasi POS Local para reparar la instalación."
-      : error instanceof Error ? error.stack || error.message : String(error);
-    await dialog.showMessageBox({ type: "error", title: "Instalación dañada", message: "No se pudo iniciar el servidor local.", detail });
-    app.quit();
-    throw error;
-  }
-  runtime = await serverModule.startServer();
-  // Mientras exista el archivo del PIN inicial se vigila la activación para eliminarlo.
-  if (fs.existsSync(activationFilePath())) {
-    const purgeTimer = setInterval(() => {
-      purgeInitialPinOnce(runtime?.posStore);
-      if (!fs.existsSync(activationFilePath())) clearInterval(purgeTimer);
-    }, 10_000);
-  }
+  fs.mkdirSync(path.dirname(dataFilePath()), { recursive: true });
+  const env = serverChildEnv(initialPin);
+  const serverEntry = path.join(appRoot, "desktop", "server-process.cjs");
+  watchdog = createServerWatchdog({
+    spawnChild: () =>
+      utilityProcess.fork(serverEntry, [], {
+        env,
+        cwd: appRoot,
+        serviceName: "Uastasi POS Server",
+      }),
+    maxRestarts: 3,
+    restartDelayMs: 1500,
+    log: (message) => console.warn(message),
+    onReady: (info, meta) => {
+      const previous = runtime;
+      runtime = info;
+      if (meta.restarted && mainWindow && !mainWindow.isDestroyed()) {
+        if (!previous || previous.port !== info.port || previous.protocol !== info.protocol) {
+          mainWindow.loadURL(serverUrl());
+        }
+      }
+    },
+    onFatal: (reason) => {
+      if (isQuitting) return;
+      dialog
+        .showMessageBox({
+          type: "error",
+          title: "Servidor local detenido",
+          message: "El servidor local falló repetidamente y no pudo reiniciarse.",
+          detail: reason,
+        })
+        .finally(() => app.quit());
+    },
+  });
+  runtime = await watchdog.start();
   return initialPin;
 }
 
@@ -147,28 +207,72 @@ if (!gotSingleInstanceLock) {
     mainWindow.focus();
   });
 
+  // HTTPS local autofirmado (F3-07): acepta excepción solo para localhost/127.0.0.1.
+  app.on("certificate-error", (event, _webContents, url, error, _certificate, callback) => {
+    if (shouldAllowCertificateError(url)) {
+      console.warn(`[Electron] Certificado local aceptado (${error}): ${url}`);
+      event.preventDefault();
+      callback(true);
+      return;
+    }
+    console.warn(`[Electron] Certificado externo rechazado (${error}): ${url}`);
+    callback(false);
+  });
+
   app.whenReady().then(async () => {
+    // IPC mínimo con validación de senderFrame.url (RN-ELE-01).
+    ipcMain.handle("uastasi:desktop-info", (event) => {
+      const check = validateIpcSender(event, serverUrl());
+      if (!check.valid) {
+        console.warn(`[Electron] IPC rechazado (${check.reason}): ${check.url || "sin URL"}`);
+        throw new Error("Remitente de IPC no autorizado.");
+      }
+      return { version: app.getVersion(), platform: process.platform };
+    });
+
     try {
       const initialPin = await startLocalPos();
       createWindow();
       createMenu();
-      if (initialPin.created) await dialog.showMessageBox({ type: "warning", title: "Activa Uastasi POS", message: "Código de activación inicial", detail: `Ingresa este código una sola vez y cámbialo inmediatamente en la configuración: ${initialPin.pin}\n\nNo lo compartas. La operación no se habilita hasta definir el nuevo PIN de administrador.` });
+      if (initialPin.created) {
+        await dialog.showMessageBox({
+          type: "warning",
+          title: "Activa Uastasi POS",
+          message: "Código de activación inicial",
+          detail: `Ingresa este código una sola vez y cámbialo inmediatamente en la configuración: ${initialPin.pin}\n\nNo lo compartas. La operación no se habilita hasta definir el nuevo PIN de administrador.`,
+        });
+      }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const portBusy = /puerto .*ocupado|EADDRINUSE/i.test(message);
+      const rawMessage = error instanceof Error ? error.message : String(error);
+      const missingFiles = /Faltan archivos del servidor local|ERR_MODULE_NOT_FOUND|Cannot find module/i.test(rawMessage);
+      const portBusy = /puerto .*ocupado|EADDRINUSE/i.test(rawMessage);
       await dialog.showMessageBox({
         type: "error",
-        title: "No se pudo iniciar Uastasi POS",
-        message: portBusy ? "El puerto local ya está en uso." : "El servidor local no pudo iniciarse.",
-        detail: portBusy
-          ? `${message}\n\nCierra la otra instancia de Uastasi POS o el programa que usa el puerto.`
-          : error instanceof Error ? error.stack || message : message,
+        title: missingFiles ? "Instalación dañada" : "No se pudo iniciar Uastasi POS",
+        message: missingFiles
+          ? "No se pudo iniciar el servidor local."
+          : portBusy
+            ? "El puerto local ya está en uso."
+            : "El servidor local no pudo iniciarse.",
+        detail: missingFiles
+          ? rawMessage
+          : portBusy
+            ? `${rawMessage}\n\nCierra la otra instancia de Uastasi POS o el programa que usa el puerto.`
+            : rawMessage,
       });
+      watchdog?.stop();
       app.quit();
     }
-    app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+    app.on("activate", () => {
+      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    });
   });
 
-  app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
-  app.on("before-quit", () => { if (runtime?.server) runtime.server.close(); });
+  app.on("window-all-closed", () => {
+    if (process.platform !== "darwin") app.quit();
+  });
+  app.on("before-quit", () => {
+    isQuitting = true;
+    watchdog?.stop();
+  });
 }

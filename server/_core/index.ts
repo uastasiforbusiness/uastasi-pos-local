@@ -20,6 +20,7 @@ import {
 } from "../pos/socketSecurity";
 import { registerBodyParsers } from "./bodyLimits";
 import { getPrintRuntime } from "../trpc/printRuntime";
+import { applySecurityHeaders } from "./securityHeaders";
 
 function isPortAvailable(port: number): Promise<boolean> {
   return new Promise(resolve => {
@@ -60,6 +61,8 @@ export async function findAvailablePort(
 export async function startServer() {
   const app = express();
   const server = createServer(app);
+  // F3-07: CSP estricta en producción (`script-src 'self'`, sin unsafe-eval).
+  applySecurityHeaders(app, { nodeEnv: process.env.NODE_ENV ?? "development" });
   const posStore = new LocalPosStore();
   posStore.initialize();
   // Worker ESC/POS de fondo sobre la misma conexión SQLite y bus de eventos que el POS.
