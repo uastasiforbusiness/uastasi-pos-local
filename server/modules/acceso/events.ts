@@ -25,3 +25,14 @@ export type AccesoEvent = {
   type: typeof AccesoEvents.AuthExpired;
   payload: AuthExpiredPayload;
 };
+
+export type AccesoEventListener = (event: AccesoEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class AccesoEventEmitter {
+  constructor(private readonly listener?: AccesoEventListener) {}
+
+  authExpired(payload: AuthExpiredPayload): void {
+    this.listener?.({ type: AccesoEvents.AuthExpired, payload });
+  }
+}
