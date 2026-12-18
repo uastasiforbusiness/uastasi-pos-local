@@ -31,21 +31,30 @@ describe("codepages", () => {
     expect(CODEPAGE_ESC_POS).toEqual({ PC858: 19, CP850: 2, WPC1252: 16 });
   });
 
-  it("envía acentos y ñ como Latin-1, nunca UTF-8", () => {
-    const text = "Ñandú áéíóú üñ ¿¡";
-    const bytes = encodeText(text, "PC858");
-    expect([...bytes]).toEqual([...Buffer.from(text, "latin1")]);
-    expect([...encodeText("ñ", "PC858")]).toEqual([0xf1]);
+  it("codifica acentos y ñ con golden bytes reales por codepage (nunca UTF-8)", () => {
+    const text = "Café ñandú ¿¡";
+    // PC858 y CP850 comparten tabla salvo el euro (0xD5).
+    const esperadoCp850 = [0x43, 0x61, 0x66, 0x82, 0x20, 0xa4, 0x61, 0x6e, 0x64, 0xa3, 0x20, 0xa8, 0xad];
+    const esperadoWpc1252 = [0x43, 0x61, 0x66, 0xe9, 0x20, 0xf1, 0x61, 0x6e, 0x64, 0xfa, 0x20, 0xbf, 0xa1];
+    expect([...encodeText(text, "PC858")]).toEqual(esperadoCp850);
+    expect([...encodeText(text, "CP850")]).toEqual(esperadoCp850);
+    expect([...encodeText(text, "WPC1252")]).toEqual(esperadoWpc1252);
+    // Mayúsculas, diéresis, cedilla y grado según CP850.TXT oficial.
+    const symbols = "ÁÉÍÓÚÜÇ°";
+    expect([...encodeText(symbols, "CP850")]).toEqual([0xb5, 0x90, 0xd6, 0xe0, 0xe9, 0x9a, 0x80, 0xf8]);
+    expect([...encodeText(symbols, "PC858")]).toEqual([0xb5, 0x90, 0xd6, 0xe0, 0xe9, 0x9a, 0x80, 0xf8]);
   });
 
   it("resuelve el euro según el codepage", () => {
     expect([...encodeText("€", "PC858")]).toEqual([0xd5]);
     expect([...encodeText("€", "WPC1252")]).toEqual([0x80]);
-    expect([...encodeText("€", "CP850")]).toEqual([0x45]);
+    expect([...encodeText("€", "CP850")]).toEqual([0x3f]);
   });
 
-  it("degrada caracteres desconocidos a ?", () => {
+  it("degrada caracteres desconocidos a ? y no trunca fallbacks expandidos", () => {
     expect([...encodeText("日本", "PC858")]).toEqual([0x3f, 0x3f]);
+    expect([...encodeText("…", "PC858")]).toEqual([0x2e, 0x2e, 0x2e]);
+    expect([...encodeText("A…B", "WPC1252")]).toEqual([0x41, 0x2e, 0x2e, 0x2e, 0x42]);
   });
 });
 

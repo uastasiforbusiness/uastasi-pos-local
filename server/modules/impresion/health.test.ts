@@ -1,10 +1,12 @@
 import net from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
-import { PrinterHealthMonitor, type HealthMonitorOptions } from "./health";
+import { PrinterHealthMonitor, isValidDleEotByte, type HealthMonitorOptions } from "./health";
 import { createTcpSocketFactory } from "./tcp";
 import type { PrinterConfig } from "./types";
 
 const servers: net.Server[] = [];
+
+const HEALTHY = 0x12; // bits fijos: bit1=1, bit4=1; bit0=0, bit7=0
 
 afterEach(async () => {
   await Promise.all(servers.map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
@@ -47,10 +49,11 @@ async function startPrinter(onChunk: (socket: net.Socket, command: Buffer) => vo
   return { port: address.port, received };
 }
 
+/** Responde DLE EOT; los comandos no indicados responden sano (0x12). */
 function responder(values: Record<number, number>) {
   return (socket: net.Socket, command: Buffer) => {
     if (command[0] === 0x10 && command[1] === 0x04) {
-      socket.write(Buffer.from([values[command[2]] ?? 0]));
+      socket.write(Buffer.from([values[command[2]] ?? HEALTHY]));
     }
   };
 }
@@ -72,36 +75,76 @@ function monitor(overrides: Partial<HealthMonitorOptions> = {}) {
 }
 
 describe("PrinterHealthMonitor DLE EOT", () => {
-  it("reporta online cuando la impresora responde sana", async () => {
-    const { port } = await startPrinter(responder({ 1: 0x00, 2: 0x00, 3: 0x00, 4: 0x00 }));
+  it("valida el byte DLE EOT por sus bits fijos", () => {
+    expect(isValidDleEotByte(0x12)).toBe(true);
+    expect(isValidDleEotByte(0x1a)).toBe(true);
+    expect(isValidDleEotByte(0x00)).toBe(false);
+    expect(isValidDleEotByte(0x10)).toBe(false);
+    expect(isValidDleEotByte(0x92)).toBe(false);
+    expect(isValidDleEotByte(null)).toBe(false);
+  });
+
+  it("reporta online sin fallos cuando los cuatro bytes son sanos (0x12)", async () => {
+    const { port } = await startPrinter(responder({ 1: HEALTHY, 2: HEALTHY, 3: HEALTHY, 4: HEALTHY }));
     const status = await monitor().getStatus(printer(port));
     expect(status.status).toBe("online");
     expect(status.tcpReachable).toBe(true);
     expect(status.dleEotSupported).toBe(true);
     expect(status.cached).toBe(false);
+    expect(status.paperNearEnd).toBe(false);
+    expect(status.drawerOpen).toBe(false);
   });
 
-  it("detecta fin de papel", async () => {
-    const { port } = await startPrinter(responder({ 2: 0x08 }));
-    expect((await monitor().getStatus(printer(port))).status).toBe("no_paper");
+  it("detecta offline por EOT1 bit3 (0x1A)", async () => {
+    const { port } = await startPrinter(responder({ 1: 0x1a }));
+    expect((await monitor().getStatus(printer(port))).status).toBe("offline");
   });
 
-  it("detecta tapa abierta (prioridad sobre papel)", async () => {
-    const { port } = await startPrinter(responder({ 2: 0x09 }));
+  it("detecta tapa abierta por EOT2 bit2 (0x16)", async () => {
+    const { port } = await startPrinter(responder({ 2: 0x16 }));
     expect((await monitor().getStatus(printer(port))).status).toBe("open_cover");
   });
 
-  it("detecta error de cutter", async () => {
-    const { port } = await startPrinter(responder({ 3: 0x02 }));
-    expect((await monitor().getStatus(printer(port))).status).toBe("cutter_error");
+  it("detecta fin de papel por EOT2 bit5 (0x32)", async () => {
+    const { port } = await startPrinter(responder({ 2: 0x32 }));
+    expect((await monitor().getStatus(printer(port))).status).toBe("no_paper");
   });
 
-  it("expone cajón abierto y papel near-end", async () => {
-    const { port } = await startPrinter(responder({ 1: 0x01, 4: 0x01 }));
+  it("detecta error de cutter por EOT3 bit3 (0x1A), no por el bit1 fijo", async () => {
+    const { port } = await startPrinter(responder({ 3: 0x1a }));
+    expect((await monitor().getStatus(printer(port))).status).toBe("cutter_error");
+    // Un EOT3 sano (0x12, con bit1=1) no debe reportar cutter_error.
+    const healthy = await startPrinter(responder({ 3: HEALTHY }));
+    expect((await monitor().getStatus(printer(healthy.port))).status).toBe("online");
+  });
+
+  it("detecta fin de papel por EOT4 bits5-6 (0x32 / 0x52) antes que near-end", async () => {
+    const bit5 = await startPrinter(responder({ 4: 0x32 }));
+    expect((await monitor().getStatus(printer(bit5.port))).status).toBe("no_paper");
+    const bit6 = await startPrinter(responder({ 4: 0x52 }));
+    expect((await monitor().getStatus(printer(bit6.port))).status).toBe("no_paper");
+  });
+
+  it("trata near-end de EOT4 bits2-3 como aviso y no como sin papel", async () => {
+    const { port } = await startPrinter(responder({ 4: 0x16 }));
+    const status = await monitor().getStatus(printer(port));
+    expect(status.status).toBe("online");
+    expect(status.paperNearEnd).toBe(true);
+  });
+
+  it("expone cajón abierto por EOT1 bit2 sin tumbar el estado online", async () => {
+    const { port } = await startPrinter(responder({ 1: 0x16 }));
     const status = await monitor().getStatus(printer(port));
     expect(status.status).toBe("online");
     expect(status.drawerOpen).toBe(true);
-    expect(status.paperNearEnd).toBe(true);
+  });
+
+  it("no considera sano un byte inválido (0x00)", async () => {
+    const { port } = await startPrinter(responder({ 1: 0x00, 2: 0x00, 3: 0x00, 4: 0x00 }));
+    const status = await monitor().getStatus(printer(port));
+    expect(status.status).toBe("unknown");
+    expect(status.status).not.toBe("online");
+    expect(status.error).toBe("DLE EOT inválido");
   });
 
   it("degrada a unknown si el clon acepta TCP pero no responde DLE EOT", async () => {

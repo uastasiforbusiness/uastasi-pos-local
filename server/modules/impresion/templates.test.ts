@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { encodeText } from "./escpos/codepage";
 import { docToText, encodeDocument } from "./escpos/encoder";
 import { render } from "./templates";
 import { renderDeliveryTicket } from "./templates/deliveryTicket";
@@ -67,10 +68,10 @@ describe("plantilla order_delta", () => {
     expect(text).toContain("Delivery · 15:40");
   });
 
-  it("conserva acentos y ñ al codificar", () => {
+  it("conserva acentos y ñ al codificar con bytes PC858 reales", () => {
     const bytes = encodeDocument(renderOrderDelta(data), { codepage: "PC858", paperWidthMm: 80 });
-    expect(bytes.toString("latin1")).toContain("Hamburguesa Clásica");
-    expect(bytes.toString("latin1")).toContain("Término medio");
+    expect(bytes.includes(encodeText("Hamburguesa Clásica", "PC858"))).toBe(true);
+    expect(bytes.includes(encodeText("Término medio", "PC858"))).toBe(true);
   });
 });
 

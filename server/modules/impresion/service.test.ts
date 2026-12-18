@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it } from "vitest";
+import { encodeText } from "./escpos/codepage";
 import { PrintEvents } from "./events";
 import { PrinterHealthMonitor } from "./health";
 import { PrintJobsRepo } from "./repo";
@@ -131,9 +132,11 @@ describe("PrintService", () => {
     const job = repo.getById(newJobId);
     expect(job?.status).toBe("queued");
     expect(job?.payload.textPreview).toContain("REIMPRESIÓN / COPIA");
-    expect(Buffer.from(job!.payload.bytesBase64, "base64").toString("latin1")).toContain(
-      "REIMPRESIÓN / COPIA",
-    );
+    expect(
+      Buffer.from(job!.payload.bytesBase64, "base64").includes(
+        encodeText("REIMPRESIÓN / COPIA", "PC858"),
+      ),
+    ).toBe(true);
     expect(job?.payload.meta?.reprintOf).toBe(jobId);
     expect(audits.at(-1)).toMatchObject({
       module: "impresion",

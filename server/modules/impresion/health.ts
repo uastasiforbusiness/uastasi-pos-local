@@ -2,10 +2,22 @@
  * Salud de impresora con `DLE EOT` y caché en memoria TTL 30 s
  * (`docs/modulo-impresion.md` §5, RN-IMP-08).
  *
+ * Máscaras reales (Epson TM):
+ * - Todo byte DLE EOT válido tiene bits fijos: bit0=0, bit1=1, bit4=1, bit7=0
+ *   (`(b & 0x12) === 0x12 && (b & 0x81) === 0`). Sano = 0x12.
+ * - EOT1: bit3 (0x08) = offline; bit2 (0x04) = cajón (pin 3 high en el conector
+ *   RJ12/RJ11; la polaridad real depende del cableado de cada instalación, por
+ *   eso se expone como `drawerOpen` sin afectar el estado online).
+ * - EOT2: bit2 (0x04) = tapa abierta; bit5 (0x20) = fin de papel.
+ * - EOT3: bit3 (0x08) = error de cutter.
+ * - EOT4: bits5-6 (0x60) = fin de papel; bits2-3 (0x0C) = near-end.
+ *   Se comprueba fin de papel ANTES que near-end (near-end no es "sin papel").
+ *
  * Degradación elegante:
  * - `supports_dle_eot=false` → solo se prueba TCP:9100.
  * - Sin respuesta dentro del timeout pero TCP acepta → `unknown`, nunca `offline`.
  * - Máximo 4 comandos consecutivos sin respuesta.
+ * - Un byte inválido (p. ej. 0x00) no se considera estado sano.
  */
 
 import { dleEot } from "./escpos/commands";
@@ -23,6 +35,16 @@ export type HealthMonitorOptions = {
 const DEFAULT_TIMEOUT_MS = 1800;
 const DEFAULT_TTL_MS = 30_000;
 const DEFAULT_MAX_COMMANDS = 4;
+
+/** Bits fijos de una respuesta DLE EOT válida: bit1=1, bit4=1, bit0=0, bit7=0. */
+export function isValidDleEotByte(byte: number | null | undefined): byte is number {
+  if (byte === null || byte === undefined) return false;
+  return (byte & 0x12) === 0x12 && (byte & 0x81) === 0;
+}
+
+function hasBit(byte: number | null | undefined, mask: number): boolean {
+  return isValidDleEotByte(byte) && (byte & mask) !== 0;
+}
 
 export class PrinterHealthMonitor {
   private readonly cache = new Map<string, PrinterStatus>();
@@ -100,22 +122,37 @@ export class PrinterHealthMonitor {
         };
       }
 
-      const [general, offlineCause, errorCause, paper] = responses;
-      const hasBit = (byte: number | null | undefined, bit: number): boolean =>
-        byte !== null && byte !== undefined && (byte & (1 << bit)) !== 0;
+      if (!responses.some((response) => isValidDleEotByte(response))) {
+        return {
+          ...base,
+          status: "unknown",
+          tcpReachable: true,
+          error: "DLE EOT inválido",
+        };
+      }
+
+      const [eot1, eot2, eot3, eot4] = responses;
+      const drawerOpen = hasBit(eot1, 0x04);
+      const offline = hasBit(eot1, 0x08);
+      const coverOpen = hasBit(eot2, 0x04);
+      const coverPaperEnd = hasBit(eot2, 0x20);
+      const cutterError = hasBit(eot3, 0x08);
+      // EOT4: fin de papel (bits 5-6) se comprueba antes que near-end (bits 2-3).
+      const paperEnd = coverPaperEnd || hasBit(eot4, 0x60);
+      const paperNearEnd = hasBit(eot4, 0x0c);
 
       let status: PrinterStatusValue = "online";
-      if (hasBit(offlineCause, 0)) status = "open_cover";
-      else if (hasBit(errorCause, 1)) status = "cutter_error";
-      else if (hasBit(offlineCause, 3) || hasBit(paper, 2) || hasBit(paper, 3)) status = "no_paper";
-      else if (hasBit(general, 1)) status = "offline";
+      if (coverOpen) status = "open_cover";
+      else if (cutterError) status = "cutter_error";
+      else if (paperEnd) status = "no_paper";
+      else if (offline) status = "offline";
 
       return {
         ...base,
         status,
         tcpReachable: true,
-        paperNearEnd: hasBit(paper, 0) || hasBit(paper, 1),
-        drawerOpen: hasBit(general, 0),
+        paperNearEnd,
+        drawerOpen,
       };
     } finally {
       socket.destroy();
