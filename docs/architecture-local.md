@@ -64,13 +64,17 @@ Router LAN dedicado (sin internet en operación)
 
 Usa el instalador Windows y datos de prueba. Registra la versión de Windows y el build probado. Sustituye el estado de cada ítem por «verificado manualmente el <fecha> por <quién>» solo si observas el resultado esperado.
 
-**Doble instancia — PENDIENTE verificación en Windows**
+**Doble instancia — automatizado a nivel de procesos (F3-10); foco de ventana PENDIENTE en Windows**
+
+Automatizado en Linux (`server/e2e/desktopRuntime.test.ts`): dos procesos servidor compiten por el mismo puerto con datos aislados; el segundo sale con error de puerto ocupado y el primero sigue respondiendo. El foco/restauración de la ventana Electron y `requestSingleInstanceLock` se verifican manualmente en Windows:
 
 1. Abre Uastasi POS Local y minimiza la ventana de caja.
 2. Vuelve a abrir el acceso directo.
 3. Confirma que la primera ventana se restaura y recibe el foco. No debe aparecer otra ventana de caja ni otro servidor. Electron puede usar varios procesos auxiliares.
 
-**Diálogo de puerto ocupado — PENDIENTE verificación en Windows**
+**Puerto ocupado — automatizado (F3-10); diálogo nativo PENDIENTE en Windows**
+
+Automatizado en Linux (`server/e2e/desktopRuntime.test.ts`): un puerto reservado hace fallar `findAvailablePort(..., { strict: true })` y un servidor hijo con `NODE_ENV=production` termina con error de puerto ocupado sin derivar a otro puerto. El texto del diálogo nativo de Electron se comprueba manualmente en Windows:
 
 1. Cierra el POS y ocupa su puerto configurado con otro programa de prueba.
 2. Abre el POS instalado.
@@ -78,7 +82,9 @@ Usa el instalador Windows y datos de prueba. Registra la versión de Windows y e
 4. Cierra el diálogo. Confirma que el POS sale y no escucha en un puerto alternativo.
 5. Libera el puerto y confirma que el POS vuelve a arrancar.
 
-**Reconexión en un navegador real — PENDIENTE verificación en Windows**
+**Reconexión — transport Socket.io automatizado (F3-10); verificación visual en navegador PENDIENTE en Windows**
+
+Automatizado en Linux (`server/e2e/desktopRuntime.test.ts`): un cliente Socket.io real inicia sesión por PIN, mata el servidor con `SIGKILL`, lo reinicia sobre la misma base y reconecta automáticamente con el mismo token sin pedir PIN, recibiendo `state:snapshot`. La reacción visual de las vistas del navegador sigue manual:
 
 1. Inicia sesión desde otra estación LAN. Recarga la página y comprueba que no solicita el PIN mientras el token sea válido.
 2. Interrumpe la red de esa estación sin detener el servidor. Restablece la red y comprueba que la vista recupera el estado sin pedir PIN ni duplicar comandas.
@@ -112,7 +118,9 @@ No hay runner de navegador en este repo y la tarea F2-09 no ejecuta `pnpm dev`; 
 
 **Evidencia automática F2-09 (18 dic 2026):** `pnpm check` verde; `pnpm build` verde; `pnpm test` 44 archivos / 401 pruebas verdes (21.48 s) con `server/architecture.test.ts` verde dentro de la suite; `grep -rn "window.print" client/` sin resultados; `client/src/pages/Home.tsx` con 162 líneas (<200); matriz de navegación verificada con `allowedViewsForRole` (admin: todas + settings; cashier: pos/tables/cash; waiter: pos/tables; kitchen: kds; courier: delivery). La verificación visual en navegador queda pendiente conforme al checklist anterior.
 
-**Seguimiento F3-10:** evaluar Playwright con Electron para la segunda instancia y Playwright en navegador para la reconexión. Evaluar el diálogo nativo por separado. Mantener la prueba manual en Windows si el runner no puede observarlo.
+### 2.2 Decisión de automatización F3-10 (18 dic 2026)
+
+**Decisión: opción B — scripts y pruebas en Node/Socket.io sin Electron real ni nuevas dependencias.** Motivo: valida de forma determinista el puerto estricto, la competencia de dos procesos y la reconexión con token en el servidor real, sin descargar Playwright/Chromium ni depender de una sesión gráfica en Linux headless. Consecuencia: estas pruebas corren en `pnpm test` en CI/Linux; el foco de la ventana Electron, el texto del diálogo nativo y la parte visual del navegador quedan en el checklist manual de Windows de arriba. Se reevaluará Playwright en F4 si el piloto exige automatizar la GUI real. Implementación: `server/e2e/desktopRuntime.test.ts` (4 pruebas: puerto reservado con `findAvailablePort` estricto, hijo bloqueado con puerto ocupado, doble proceso servidor y reconexión Socket.io tras `SIGKILL` + reinicio).
 
 ## 3. Datos y respaldos
 
