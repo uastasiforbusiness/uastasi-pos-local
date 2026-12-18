@@ -23,3 +23,14 @@ export type CajaEvent = {
   type: typeof CajaEvents.ShiftClosed;
   payload: ShiftClosedPayload;
 };
+
+export type CajaEventListener = (event: CajaEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class CajaEventEmitter {
+  constructor(private readonly listener?: CajaEventListener) {}
+
+  shiftClosed(payload: ShiftClosedPayload): void {
+    this.listener?.({ type: CajaEvents.ShiftClosed, payload });
+  }
+}
