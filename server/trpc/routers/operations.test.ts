@@ -38,6 +38,10 @@ function createClient(): PosDbClient {
   client.connection
     .prepare("UPDATE settings SET value = ? WHERE key = 'onboarding.completed_at'")
     .run(JSON.stringify("2026-12-18T10:00:00.000Z"));
+  // Los routers operativos no prueban P-23; usan el bypass Solo KDS para no exigir impresoras.
+  client.connection
+    .prepare("UPDATE settings SET value = ? WHERE key = 'onboarding.no_printer_mode'")
+    .run(JSON.stringify(true));
   clients.push(client);
   return client;
 }

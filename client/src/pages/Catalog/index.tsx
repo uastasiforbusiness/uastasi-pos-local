@@ -4,11 +4,14 @@ import { formatMoney } from "@shared/money";
 import { STATIONS, type Product, type Station } from "@shared/types";
 import { SectionIntro } from "@/components/pos/Primitives";
 import CategoriesPanel from "./CategoriesPanel";
+import ProductsPanel from "./ProductsPanel";
+import StockPanel from "./StockPanel";
 import { newCommandId } from "@/lib/commandId";
 import {
   centsToPesosInput,
   parsePesosToCents,
 } from "@/lib/posFormat";
+import type { PosSnapshot } from "@/lib/posSnapshot";
 import type { CategoryView, RecipeLineView } from "@/lib/posViewModels";
 import { trpc } from "@/lib/trpc";
 
@@ -45,9 +48,13 @@ const EMPTY_PRODUCT_FORM: ProductFormState = {
 export default function CatalogView({
   notify,
   refreshSnapshot,
+  snapshot,
+  onOpenInventory,
 }: {
   notify: (message: string) => void;
   refreshSnapshot: () => void;
+  snapshot: PosSnapshot | null;
+  onOpenInventory?: () => void;
 }) {
   const categoriesQuery = trpc.catalog.categories.list.useQuery({}, { retry: false });
   const productsQuery = trpc.catalog.products.list.useQuery(
@@ -264,207 +271,7 @@ export default function CatalogView({
 
       <CategoriesPanel notify={notify} refreshSnapshot={refreshSnapshot} />
 
-      <div className="section-action-head">
-        <SectionIntro
-          eyebrow="Catálogo"
-          title="Productos e inventario base"
-          description="Los cambios de existencias se ajustan desde Inventario y quedan en el kardex auditable."
-        />
-        <button className="primary-button compact" onClick={beginCreateProduct}>
-          <Plus size={16} /> Nuevo ítem
-        </button>
-      </div>
-
-      {showProductForm && (
-        <section className="product-form panel-card">
-          <div className="form-grid">
-            <label>
-              SKU
-              <input
-                className="field-control"
-                value={productForm.sku}
-                onChange={event => setProductForm({ ...productForm, sku: event.target.value })}
-              />
-            </label>
-            <label>
-              Nombre
-              <input
-                className="field-control"
-                value={productForm.name}
-                onChange={event => setProductForm({ ...productForm, name: event.target.value })}
-              />
-            </label>
-            <label>
-              Categoría
-              <select
-                className="field-control"
-                value={productForm.categoryId}
-                onChange={event =>
-                  setProductForm({ ...productForm, categoryId: event.target.value })
-                }
-              >
-                <option value="">Seleccionar categoría</option>
-                {categories
-                  .filter(category => category.active)
-                  .map(category => (
-                    <option key={category.id} value={category.id}>
-                      {category.name}
-                    </option>
-                  ))}
-              </select>
-            </label>
-            <label>
-              Precio de venta
-              <input
-                className="field-control"
-                value={productForm.price}
-                onChange={event => setProductForm({ ...productForm, price: event.target.value })}
-                inputMode="decimal"
-              />
-            </label>
-            <label>
-              Costo unitario
-              <input
-                className="field-control"
-                value={productForm.cost}
-                onChange={event => setProductForm({ ...productForm, cost: event.target.value })}
-                inputMode="decimal"
-              />
-            </label>
-            <label>
-              Stock mínimo
-              <input
-                className="field-control"
-                value={productForm.minStock}
-                onChange={event => setProductForm({ ...productForm, minStock: event.target.value })}
-                inputMode="numeric"
-              />
-            </label>
-            <label>
-              Icono
-              <input
-                className="field-control"
-                value={productForm.emoji}
-                onChange={event => setProductForm({ ...productForm, emoji: event.target.value })}
-              />
-            </label>
-            <label>
-              Estación
-              <select
-                className="field-control"
-                value={productForm.stationOverride}
-                onChange={event =>
-                  setProductForm({
-                    ...productForm,
-                    stationOverride: event.target.value as "" | Station,
-                  })
-                }
-              >
-                <option value="">Usar estación de la categoría</option>
-                <option value="kitchen">Cocina</option>
-                <option value="bar">Bar</option>
-              </select>
-            </label>
-            <label>
-              <span>
-                <input
-                  type="checkbox"
-                  checked={productForm.sellable}
-                  onChange={event =>
-                    setProductForm({ ...productForm, sellable: event.target.checked })
-                  }
-                />{" "}
-                Vendible
-              </span>
-            </label>
-            <label>
-              <span>
-                <input
-                  type="checkbox"
-                  checked={productForm.ingredient}
-                  onChange={event =>
-                    setProductForm({ ...productForm, ingredient: event.target.checked })
-                  }
-                />{" "}
-                Insumo
-              </span>
-            </label>
-            <label>
-              <span>
-                <input
-                  type="checkbox"
-                  checked={productForm.trackStock}
-                  onChange={event =>
-                    setProductForm({ ...productForm, trackStock: event.target.checked })
-                  }
-                />{" "}
-                Controlar stock
-              </span>
-            </label>
-          </div>
-          <div className="form-button-row">
-            <button className="outline-button" onClick={() => setShowProductForm(false)}>
-              Cancelar
-            </button>
-            <button className="primary-button compact" disabled={busy} onClick={() => void saveProduct()}>
-              {productForm.id ? "Guardar cambios" : "Guardar ítem"}
-            </button>
-          </div>
-        </section>
-      )}
-
-      <div className="products-table panel-card">
-        <div className="data-table-head enhanced">
-          <span>Ítem</span>
-          <span>Estación</span>
-          <span>Precio</span>
-          <span>Mínimo</span>
-          <span>Estado</span>
-          <span>Acciones</span>
-        </div>
-        {products.map(product => (
-          <div className="data-table-row enhanced" key={product.id}>
-            <div className="product-name-cell">
-              <span>{product.emoji}</span>
-              <div>
-                <b>{product.name}</b>
-                <small>
-                  {product.sku} · {categoryNames.get(product.categoryId) ?? product.categoryId} ·{" "}
-                  {product.sellable ? "Vendible" : ""}
-                  {product.sellable && product.ingredient ? " + " : ""}
-                  {product.ingredient ? "Insumo" : ""}
-                </small>
-              </div>
-            </div>
-            <span>
-              {product.stationOverride
-                ? product.stationOverride === "bar"
-                  ? "Bar"
-                  : "Cocina"
-                : categoryNames.get(product.categoryId) ?? "Categoría"}
-            </span>
-            <b>{formatMoney(product.priceCents)}</b>
-            <span>{product.minStock}</span>
-            <span className={`stock-badge ${product.active ? "ok" : "out"}`}>
-              {product.active ? "Activo" : "Inactivo"}
-            </span>
-            <div className="product-actions">
-              <button className="tiny-button" onClick={() => beginEditProduct(product)}>
-                Editar
-              </button>
-              {product.active && (
-                <button
-                  className="tiny-button danger"
-                  disabled={busy}
-                  onClick={() => void removeProduct(product)}
-                >
-                  Baja
-                </button>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+      <ProductsPanel notify={notify} refreshSnapshot={refreshSnapshot} snapshot={snapshot} />
 
       {sellables.length > 0 && ingredients.length > 0 && (
         <section className="panel-card recipe-panel">
@@ -515,6 +322,7 @@ export default function CatalogView({
           </div>
         </section>
       )}
+      <StockPanel onOpenInventory={onOpenInventory} />
     </div>
   );
 }

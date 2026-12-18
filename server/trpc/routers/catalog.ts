@@ -8,8 +8,46 @@ import { STATIONS } from "../../../shared/types";
 import * as catalogoService from "../../modules/catalogo/service";
 import * as configuracionService from "../../modules/configuracion/service";
 import * as inventarioService from "../../modules/inventario/service";
-import { adminMutation, adminQuery, router } from "../trpc";
+import { adminMutation, adminQuery, roleQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
+
+const emptySchema = z.object({}).optional();
+
+const categoryReadRoles = ["admin", "cashier", "waiter"] as const;
+
+/**
+ * P-23: una estación activa sin impresora asignada no permite guardar
+ * productos, salvo que el onboarding haya activado el modo Solo KDS
+ * (`onboarding.no_printer_mode=true`). Se valida con la configuración dueña
+ * de impresoras y flags; el catálogo no lee esas tablas directamente.
+ */
+function assertProductStationPrinter(
+  db: Parameters<typeof configuracionService.resolvePrinterChain>[0],
+  categoryId: string,
+  stationOverride: "kitchen" | "bar" | null,
+): void {
+  if (configuracionService.getOnboardingStatus(db).noPrinterMode) return;
+  const category = catalogoService.getCategory(db, categoryId);
+  if (!category) return;
+  const station = stationOverride ?? category.station;
+  const profile = configuracionService.getProfileSectionState(db);
+  const flagKey = station === "kitchen" ? "kitchen.enabled" : "bar.enabled";
+  const flag = profile.flagsByProfile[profile.activeProfileId]?.find(
+    entry => entry.key === flagKey,
+  );
+  if (!flag?.enabled) return;
+  const chain = configuracionService.resolvePrinterChain(db, {
+    categoryId: category.id,
+    categoryStation: category.station,
+    productStationOverride: stationOverride,
+  });
+  if (chain.length === 0) {
+    throw new configuracionService.ConfiguracionError(
+      "MISSING_PRINTER",
+      `La estación ${station} está activa sin impresora asignada.`,
+    );
+  }
+}
 
 const categoriesListSchema = z
   .object({
@@ -123,7 +161,7 @@ const recipeSetSchema = z.object({
 
 export const catalogRouter = router({
   categories: router({
-    list: adminQuery(categoriesListSchema, ({ ctx, input }) =>
+    list: roleQuery(categoryReadRoles, categoriesListSchema, ({ ctx, input }) =>
       catalogoService.listCategories(ctx.db.connection, {
         activeOnly: input?.activeOnly,
       }),
@@ -181,11 +219,15 @@ export const catalogRouter = router({
   }),
 
   products: router({
-    list: adminQuery(productsListSchema, ({ ctx, input }) =>
+    list: roleQuery(categoryReadRoles, productsListSchema, ({ ctx, input }) =>
       catalogoService.listProducts(ctx.db.connection, {
         categoryId: input?.categoryId,
         activeOnly: input?.includeInactive ? false : true,
       }),
+    ),
+
+    stockList: roleQuery(categoryReadRoles, emptySchema, ({ ctx }) =>
+      inventarioService.listStock(ctx.db.connection),
     ),
 
     create: adminMutation(productCreateSchema, ({ ctx, input }) =>
@@ -193,8 +235,9 @@ export const catalogRouter = router({
         ctx,
         input,
         { module: "catalogo", entity: "product", entityId: input.sku },
-        tx =>
-          catalogoService.saveProduct(tx, mutationContext(ctx, input.commandId), {
+        tx => {
+          assertProductStationPrinter(tx.connection, input.categoryId, input.stationOverride ?? null);
+          return catalogoService.saveProduct(tx, mutationContext(ctx, input.commandId), {
             sku: input.sku,
             name: input.name,
             categoryId: input.categoryId,
@@ -207,7 +250,8 @@ export const catalogRouter = router({
             minStock: input.minStock,
             emoji: input.emoji,
             active: input.active,
-          }).product,
+          }).product;
+        },
       ),
     ),
 
@@ -224,18 +268,21 @@ export const catalogRouter = router({
               `No existe el producto ${input.id}.`,
             );
           }
+          const categoryId = input.categoryId ?? current.categoryId;
+          const stationOverride =
+            input.stationOverride === undefined
+              ? current.stationOverride
+              : input.stationOverride;
+          assertProductStationPrinter(tx.connection, categoryId, stationOverride);
           return catalogoService.saveProduct(tx, mutationContext(ctx, input.commandId), {
             id: current.id,
             sku: input.sku ?? current.sku,
             name: input.name ?? current.name,
-            categoryId: input.categoryId ?? current.categoryId,
+            categoryId,
             sellable: input.sellable ?? current.sellable,
             ingredient: input.ingredient ?? current.ingredient,
             trackStock: input.trackStock ?? current.trackStock,
-            stationOverride:
-              input.stationOverride === undefined
-                ? current.stationOverride
-                : input.stationOverride,
+            stationOverride,
             priceCents: input.priceCents ?? current.priceCents,
             costCents: input.costCents ?? current.costCents,
             minStock: input.minStock ?? current.minStock,
@@ -275,7 +322,7 @@ export const catalogRouter = router({
   }),
 
   recipes: router({
-    get: adminQuery(recipeGetSchema, ({ ctx, input }) =>
+    get: roleQuery(categoryReadRoles, recipeGetSchema, ({ ctx, input }) =>
       catalogoService.getRecipe(ctx.db.connection, input.productId),
     ),
 

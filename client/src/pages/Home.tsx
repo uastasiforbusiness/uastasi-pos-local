@@ -123,7 +123,14 @@ export default function Home() {
       case "cash":
         return <CashView notify={notify} />;
       case "catalog":
-        return <CatalogView notify={notify} refreshSnapshot={refreshSnapshot} />;
+        return (
+          <CatalogView
+            snapshot={snapshot}
+            notify={notify}
+            refreshSnapshot={refreshSnapshot}
+            onOpenInventory={() => go("inventory")}
+          />
+        );
       case "inventory":
         return (
           <InventoryView snapshot={snapshot} notify={notify} refreshSnapshot={refreshSnapshot} />
