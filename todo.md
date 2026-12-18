@@ -32,11 +32,18 @@
 - [ ] **F2-04** Módulos Catálogo, Inventario y Mesas (flags combinables, `trackStock`, ledger, estado derivado)
 - [ ] **F2-05** Módulos Comandas, Delivery, Ventas y Caja (máquinas de estado, pagos mixtos, corte en centavos)
 - [ ] **F2-06** Módulos Personal, Configuración, Acceso, Auditoría, Respaldos y Reportes
-- [ ] **F2-07** Idempotencia `commandId` en todos los comandos + pruebas de replay (P-04)
+- [ ] **F2-07** Idempotencia `commandId` en todos los comandos + pruebas de replay (P-04) (incluye generación de commandId en el cliente, no solo el middleware)
 - [ ] **F2-08** Eventos incrementales por rol + `state:snapshot`; eliminar broadcast `pos:state`
 - [ ] **F2-09** Partir `Home.tsx` en vistas y quitar ticket HTML (`window.print()`)
 - [ ] **F2-10** Routers tRPC delgados + guard + auditoría + `system.health`
 - [ ] **F2-11** Aceptación F2: P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24
+- [ ] **F2-12** Endurecimiento post-auditoría de migración v1→v2: reconciliación de stock aditiva,
+  detección de divergencia + protocolo de cutover, no migrar seed demo, auditoría de atribución
+  (createdBy), check de pagos, seed de configuración en arranque fresco.
+- [ ] **F2-13** Hotfixes P0 impresión: codepage real CP850/PC858/WPC1252 (acentos/ñ) +
+  máscaras DLE EOT correctas con fixtures válidos (0x12).
+- [ ] **F2-14** Hotfixes P0 seguridad/infra: auth tRPC por token de sesión (no headers),
+  single-instance lock + puerto estricto en Electron, PIN de activación con crypto.
 
 ## F3 — Endurecimiento
 
