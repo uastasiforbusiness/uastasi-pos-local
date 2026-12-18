@@ -48,6 +48,8 @@ export type MesasMutationContext = {
 
 export type MesasServiceOptions = {
   events?: MesasEventEmitter;
+  /** Puerto de Comandas opcional para detallar comandas abiertas al bloquear una baja. */
+  orders?: Pick<TableOrdersPort, "listOpenOrderIds">;
 };
 
 export type Zone = {
@@ -55,6 +57,7 @@ export type Zone = {
   name: string;
   profileId: string;
   layoutJson: string | null;
+  sortOrder: number;
   active: boolean;
   updatedBy: string;
   updatedAt: string;
@@ -67,6 +70,8 @@ export type SaveZoneInput = {
   name: string;
   profileId: string;
   layoutJson?: string | null;
+  sortOrder?: number;
+  active?: boolean;
 };
 
 export type CreateTableInput = {
@@ -127,6 +132,13 @@ function requirePositiveInteger(value: number | undefined, field: string): numbe
   return value as number;
 }
 
+function requireNonNegativeInteger(value: number | undefined, field: string): number {
+  if (!Number.isInteger(value) || (value as number) < 0) {
+    throw new MesasError("INVALID_INPUT", `${field} debe ser un entero mayor o igual a cero.`);
+  }
+  return value as number;
+}
+
 function requireCoordinate(value: number | undefined, field: string, fallback: number): number {
   const coordinate = value ?? fallback;
   if (!Number.isInteger(coordinate)) {
@@ -141,6 +153,7 @@ export function toZone(row: ZoneRow): Zone {
     name: row.name,
     profileId: row.profile_id,
     layoutJson: row.layout_json,
+    sortOrder: row.sort_order,
     active: row.active === 1,
     updatedBy: row.updated_by,
     updatedAt: row.updated_at,
@@ -209,7 +222,11 @@ export function createZone(
     name: requireText(input.name, "El nombre de la zona"),
     profile_id: requireText(input.profileId, "El perfil"),
     layout_json: input.layoutJson ?? null,
-    active: 1,
+    sort_order:
+      input.sortOrder === undefined
+        ? 0
+        : requireNonNegativeInteger(input.sortOrder, "El orden de la zona"),
+    active: input.active === false ? 0 : 1,
     updated_by: context.actorId,
     updated_at: nowOf(context),
   };
@@ -219,7 +236,12 @@ export function createZone(
     entity: "zone",
     entityId: row.id,
     action: "create",
-    newValue: { name: row.name, profile_id: row.profile_id },
+    newValue: {
+      name: row.name,
+      profile_id: row.profile_id,
+      sort_order: row.sort_order,
+      active: row.active === 1,
+    },
     commandId: context.commandId,
   });
   return toZone(row);
@@ -233,6 +255,10 @@ export function updateZone(
   const repo = new MesasRepo(tx.connection);
   const current = repo.getZone(input.id);
   if (!current) throw new MesasError("NOT_FOUND", `No existe la zona ${input.id}.`);
+  const nextActive = input.active === undefined ? current.active : input.active ? 1 : 0;
+  if (current.active === 1 && nextActive === 0 && repo.countActiveTables(input.id) > 0) {
+    throw new MesasError("CONFLICT", `La zona ${current.name} todavía tiene mesas activas.`);
+  }
   const row: ZoneRow = {
     ...current,
     name: input.name === undefined ? current.name : requireText(input.name, "El nombre de la zona"),
@@ -241,6 +267,11 @@ export function updateZone(
         ? current.profile_id
         : requireText(input.profileId, "El perfil"),
     layout_json: input.layoutJson === undefined ? current.layout_json : input.layoutJson,
+    sort_order:
+      input.sortOrder === undefined
+        ? current.sort_order
+        : requireNonNegativeInteger(input.sortOrder, "El orden de la zona"),
+    active: nextActive,
     updated_by: context.actorId,
     updated_at: nowOf(context),
   };
@@ -250,8 +281,20 @@ export function updateZone(
     entity: "zone",
     entityId: row.id,
     action: "update",
-    previousValue: { name: current.name, profile_id: current.profile_id, layout_json: current.layout_json },
-    newValue: { name: row.name, profile_id: row.profile_id, layout_json: row.layout_json },
+    previousValue: {
+      name: current.name,
+      profile_id: current.profile_id,
+      layout_json: current.layout_json,
+      sort_order: current.sort_order,
+      active: current.active === 1,
+    },
+    newValue: {
+      name: row.name,
+      profile_id: row.profile_id,
+      layout_json: row.layout_json,
+      sort_order: row.sort_order,
+      active: row.active === 1,
+    },
     commandId: context.commandId,
   });
   return toZone(row);
@@ -420,9 +463,11 @@ export function deactivateTable(
   const status = parseTableStatus(repo.getTableStatus(tableId));
   if (current.active === 0) return toTable(current, status);
   if (status === "occupied") {
+    const openOrderIds = options.orders?.listOpenOrderIds(tableId) ?? [];
+    const detail = openOrderIds.length > 0 ? ` Comandas abiertas: ${openOrderIds.join(", ")}.` : "";
     throw new MesasError(
       "TABLE_HAS_OPEN_ORDERS",
-      `La mesa ${current.number} tiene comandas abiertas.`,
+      `La mesa ${current.number} tiene comandas abiertas.${detail}`,
     );
   }
   const row: TableRow = {

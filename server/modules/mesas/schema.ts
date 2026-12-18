@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS zones (
   name         TEXT NOT NULL,
   profile_id   TEXT NOT NULL REFERENCES business_profile(id),
   layout_json  TEXT,
+  sort_order   INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
   active       INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
   updated_by   TEXT NOT NULL,
   updated_at   TEXT NOT NULL
@@ -47,6 +48,7 @@ export type ZoneRow = {
   name: string;
   profile_id: string;
   layout_json: string | null;
+  sort_order: number;
   active: number;
   updated_by: string;
   updated_at: string;

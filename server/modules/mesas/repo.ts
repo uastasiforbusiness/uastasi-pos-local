@@ -9,7 +9,7 @@
 import type { SqliteDb } from "../../db/sqlite";
 import { MESAS_DDL, type TableRow, type ZoneRow } from "./schema";
 
-const ZONE_COLUMNS = "id, name, profile_id, layout_json, active, updated_by, updated_at";
+const ZONE_COLUMNS = "id, name, profile_id, layout_json, sort_order, active, updated_by, updated_at";
 const TABLE_COLUMNS =
   "id, zone_id, number, name, capacity, position_x, position_y, active, updated_by, updated_at";
 
@@ -26,12 +26,13 @@ export class MesasRepo {
 
   insertZone(row: ZoneRow): void {
     this.db
-      .prepare(`INSERT INTO zones (${ZONE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .prepare(`INSERT INTO zones (${ZONE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
       .run(
         row.id,
         row.name,
         row.profile_id,
         row.layout_json,
+        row.sort_order,
         row.active,
         row.updated_by,
         row.updated_at,
@@ -41,13 +42,14 @@ export class MesasRepo {
   updateZone(row: ZoneRow): void {
     this.db
       .prepare(
-        `UPDATE zones SET name = ?, profile_id = ?, layout_json = ?, active = ?, updated_by = ?, updated_at = ?
+        `UPDATE zones SET name = ?, profile_id = ?, layout_json = ?, sort_order = ?, active = ?, updated_by = ?, updated_at = ?
          WHERE id = ?`,
       )
       .run(
         row.name,
         row.profile_id,
         row.layout_json,
+        row.sort_order,
         row.active,
         row.updated_by,
         row.updated_at,
@@ -64,7 +66,7 @@ export class MesasRepo {
   listZones(options: { activeOnly?: boolean } = {}): ZoneRow[] {
     const where = options.activeOnly ? " WHERE active = 1" : "";
     return this.db
-      .prepare(`SELECT ${ZONE_COLUMNS} FROM zones${where} ORDER BY name`)
+      .prepare(`SELECT ${ZONE_COLUMNS} FROM zones${where} ORDER BY sort_order, name`)
       .all() as ZoneRow[];
   }
 

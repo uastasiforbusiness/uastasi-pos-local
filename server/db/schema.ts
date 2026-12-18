@@ -119,6 +119,7 @@ export const V2_TABLE_DDL = [
     name         TEXT NOT NULL,
     profile_id   TEXT NOT NULL REFERENCES business_profile(id),
     layout_json  TEXT,
+    sort_order   INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0),
     active       INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
     updated_by   TEXT NOT NULL,
     updated_at   TEXT NOT NULL
@@ -370,4 +371,6 @@ export function applyV2Schema(db: SqliteDb): void {
   ensureColumn(db, "sales", "cash_tendered_cents", "INTEGER CHECK (cash_tendered_cents IS NULL OR cash_tendered_cents >= 0)");
   // F3-01: motivo de revocación de sesión (idle/logout/backup_restore).
   ensureColumn(db, "sessions", "revoked_reason", "TEXT");
+  // F4-01: orden de zonas en la vista de operación y configuración.
+  ensureColumn(db, "zones", "sort_order", "INTEGER NOT NULL DEFAULT 0 CHECK (sort_order >= 0)");
 }

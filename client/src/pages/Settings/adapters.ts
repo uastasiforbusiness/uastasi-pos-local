@@ -21,6 +21,7 @@ import type {
   ProfileSectionProps,
 } from "./sections/ProfileSection";
 import type { CatalogSectionProps } from "./sections/CatalogSection";
+import type { TablesSectionProps } from "./sections/TablesSection";
 
 /**
  * Adaptadores provisionales para el shell administrativo.
@@ -727,12 +728,171 @@ export function useTrpcOnboardingAdapter(): SettingsSectionAdapters["onboarding"
   };
 }
 
+
+/**
+ * Adaptador tRPC de la sección 4 (`docs/modulo-configuracion.md` §8.4, F4-01).
+ * La UI captura orden, capacidad y posición; la ocupación y las validaciones
+ * de baja/transferencia las resuelve el servidor.
+ */
+export function useTrpcTablesAdapter(): TablesSectionProps {
+  const utils = trpc.useUtils();
+  const zonesQuery = trpc.tables.zones.list.useQuery({}, { retry: false });
+  const tablesQuery = trpc.tables.tables.list.useQuery({}, { retry: false });
+  const ordersQuery = trpc.orders.list.useQuery({ openOnly: true, limit: 500 }, { retry: false });
+  const profilesQuery = trpc.business.profile.list.useQuery(undefined, { retry: false });
+
+  const createZone = trpc.tables.zones.create.useMutation();
+  const updateZone = trpc.tables.zones.update.useMutation();
+  const deactivateZoneMutation = trpc.tables.zones.deactivate.useMutation();
+  const createTable = trpc.tables.tables.create.useMutation();
+  const updateTable = trpc.tables.tables.update.useMutation();
+  const deactivateTableMutation = trpc.tables.tables.deactivate.useMutation();
+
+  const zoneList = zonesQuery.data ?? [];
+  const tableList = tablesQuery.data ?? [];
+  const orderList = ordersQuery.data ?? [];
+  const profiles = (profilesQuery.data ?? []).map(profile => ({
+    id: profile.id,
+    name: profile.name,
+  }));
+
+  const data = useMemo<TablesSectionProps["data"]>(() => {
+    const zoneNameById = new Map(zoneList.map(zone => [zone.id, zone.name]));
+    const ordersByTable = new Map<string, string[]>();
+    for (const order of orderList) {
+      if (!order.tableId) continue;
+      const codes = ordersByTable.get(order.tableId) ?? [];
+      codes.push(order.code);
+      ordersByTable.set(order.tableId, codes);
+    }
+    return {
+      zones: zoneList.map(zone => {
+        const activeZoneTables = tableList.filter(table => table.zoneId === zone.id && table.active);
+        return {
+          id: zone.id,
+          name: zone.name,
+          profileId: zone.profileId,
+          sortOrder: zone.sortOrder ?? 0,
+          layout: zone.layoutJson ?? "",
+          active: zone.active,
+          activeTables: activeZoneTables.length,
+          occupiedTables: activeZoneTables.filter(table => table.status === "occupied").length,
+        };
+      }),
+      tables: tableList.map(table => ({
+        id: table.id,
+        zoneId: table.zoneId,
+        zoneName: zoneNameById.get(table.zoneId) ?? table.zoneId,
+        number: table.number,
+        name: table.name ?? "",
+        capacity: table.capacity,
+        positionX: table.positionX,
+        positionY: table.positionY,
+        active: table.active,
+        occupied: table.status === "occupied",
+        openOrderCodes: ordersByTable.get(table.id) ?? [],
+      })),
+      profiles,
+    };
+  }, [orderList, profiles, tableList, zoneList]);
+
+  const refresh = async () => {
+    await Promise.all([
+      utils.tables.zones.list.invalidate(),
+      utils.tables.tables.list.invalidate(),
+      utils.orders.list.invalidate(),
+      utils.business.onboarding.status.invalidate(),
+    ]);
+  };
+
+  const isSaving =
+    createZone.isPending ||
+    updateZone.isPending ||
+    deactivateZoneMutation.isPending ||
+    createTable.isPending ||
+    updateTable.isPending ||
+    deactivateTableMutation.isPending;
+
+  return {
+    data,
+    isLoading:
+      zonesQuery.isLoading ||
+      tablesQuery.isLoading ||
+      ordersQuery.isLoading ||
+      profilesQuery.isLoading,
+    isSaving,
+    error:
+      zonesQuery.error?.message ??
+      tablesQuery.error?.message ??
+      ordersQuery.error?.message ??
+      profilesQuery.error?.message ??
+      null,
+    onSaveZone: async (draft, context) => {
+      const name = draft.name.trim();
+      if (!name) throw new Error("Indica el nombre de la zona.");
+      if (!draft.profileId) throw new Error("Selecciona un perfil asociado.");
+      if (!Number.isInteger(draft.sortOrder) || draft.sortOrder < 0) {
+        throw new Error("El orden de la zona debe ser un entero mayor o igual a cero.");
+      }
+      const payload = {
+        commandId: context.commandId,
+        name,
+        profileId: draft.profileId,
+        layoutJson: draft.layout.trim() || null,
+        sortOrder: draft.sortOrder,
+        active: draft.active,
+      };
+      if (draft.id) {
+        await updateZone.mutateAsync({ ...payload, id: draft.id });
+      } else {
+        await createZone.mutateAsync(payload);
+      }
+      await refresh();
+    },
+    onSaveTable: async (draft, context) => {
+      const number = draft.number.trim();
+      if (!draft.zoneId) throw new Error("Selecciona una zona.");
+      if (!number) throw new Error("Indica el número de mesa.");
+      if (!Number.isInteger(draft.capacity) || draft.capacity <= 0) {
+        throw new Error("La capacidad debe ser un entero mayor a cero.");
+      }
+      if (!Number.isInteger(draft.positionX) || !Number.isInteger(draft.positionY)) {
+        throw new Error("Las posiciones X/Y deben ser números enteros.");
+      }
+      const payload = {
+        commandId: context.commandId,
+        zoneId: draft.zoneId,
+        number,
+        name: draft.name.trim() || null,
+        capacity: draft.capacity,
+        positionX: draft.positionX,
+        positionY: draft.positionY,
+      };
+      if (draft.id) {
+        await updateTable.mutateAsync({ ...payload, id: draft.id });
+      } else {
+        await createTable.mutateAsync(payload);
+      }
+      await refresh();
+    },
+    onDeactivateZone: async (id, context) => {
+      await deactivateZoneMutation.mutateAsync({ commandId: context.commandId, id });
+      await refresh();
+    },
+    onDeactivateTable: async (id, context) => {
+      await deactivateTableMutation.mutateAsync({ commandId: context.commandId, id });
+      await refresh();
+    },
+  };
+}
+
 /** Hook compuesto para conectar secciones reales sin tocar los demás stubs. */
 export function useTrpcSettingsAdapters(): SettingsSectionAdapters {
   const profile = useTrpcProfileAdapter();
   const printers = useTrpcPrintersAdapter();
   const onboarding = useTrpcOnboardingAdapter();
   const catalog = useTrpcCatalogAdapter();
+  const tables = useTrpcTablesAdapter();
   return useMemo(
     () => ({
       ...createStubSettingsAdapters(),
@@ -740,8 +900,9 @@ export function useTrpcSettingsAdapters(): SettingsSectionAdapters {
       printers,
       onboarding,
       catalog,
+      tables,
     }),
-    [profile, printers, onboarding, catalog],
+    [profile, printers, onboarding, catalog, tables],
   );
 }
 
