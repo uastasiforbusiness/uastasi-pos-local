@@ -4,9 +4,9 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/esquema-v2.md` |
-| **Versión** | 1.5 — Aprobado para F2/F3 |
+| **Versión** | 1.6 — Aprobado para F2/F3 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.11 (§5, §8, §0.1) |
+| **Documento padre** | `docs/reglas.md` v1.12 (§5, §8, §0.1) |
 | **Documentos relacionados** | `docs/modulo-configuracion.md` v1.6 · `docs/modulo-impresion.md` |
 
 ---
@@ -632,7 +632,7 @@ Todos los procedimientos son adaptadores delgados: validan Zod, aplican el guard
 | `delivery` | `deliveryZones.list/create/update/deactivate` |
 | `payments` | `paymentMethods.list`, `paymentMethods.update` |
 | `security` | `idleTimeouts.get/set`, `rateLimit.get/set` |
-| `audit` | `list`, `export`, `retention.get/set`, `fraudAlerts.list` |
+| `audit` | `list`, `export`, `exportCsv`, `retention.get/set`, `fraudSignals`, `fraudAlerts.list` |
 | `reports` | `thresholds.get/set`, `operational.list`, `audit.list` |
 | `network` | `status`, `stations`, `health` |
 | `backups` | `list`, `create`, `restore`, `schedule.get/set` |
@@ -697,3 +697,4 @@ SELECT status, COUNT(*) FROM print_jobs GROUP BY status;
 | 1.2 | 18 dic 2026 | F3-02: contrato `kds:ack` con roles `admin`/`kitchen` y watermark persistido; `state:request` acepta `{ lastSeq?, screenId? }` y entrega snapshot + replay `seq > lastSeq` desde `event_outbox` sin re-emitir `seq ≤ ack`; `order:statusChanged` incluye `statusSeq?` |
 | 1.3 | 18 dic 2026 | F3-03: `settings.category` admite `kds` (umbral `kds.offline_threshold_seconds`, default 90 s); `kds_acks` documenta filas de heartbeat `kds:station:<station>`; contratos `kds:heartbeat` (cliente→server) y `kds:fallback_activated` (server→Caja/Admin) |
 | 1.5 | 18 dic 2026 | F3-05: contrato `onboarding:completed` (Admin) y `business.onboarding.status` con checklist de 7 ítems, `readOnly` y `noPrinterMode`; `business.onboarding.complete` añadido |
+| 1.6 | 18 dic 2026 | F3-06: contratos `audit.exportCsv`, `audit.fraudSignals`, filtros/paginación de `audit.list` y error `RETENTION_BELOW_MINIMUM`; sin cambios de DDL (audit_log append-only se conserva) |

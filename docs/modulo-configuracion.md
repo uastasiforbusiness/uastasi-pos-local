@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.6 — Aprobado |
+| **Versión** | 1.7 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
 | **Documento padre** | `docs/reglas.md` v1.11 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
@@ -930,29 +930,42 @@ La migración se ejecuta en la **Fase F2** de la hoja de ruta del Documento Maes
 
 ### 8.12 Sección 12 — Auditoría
 
-**Estado en el repo:** 🟡 Parcial (log en blob con tope de 500)
+**Estado en el repo:** ✅ Implementado (F3-06: retención ≥365, CSV sin secretos, visor filtrado y señales de fraude; job de archivo a `archive/` documentado como F3-06b post-piloto)
 
 **Propósito:** consultar el log de auditoría, configurar retención y revisar señales de fraude.
 
 **Funcionalidad:**
 
-1. **Visor con filtros:** actor, módulo, fecha, tipo de acción.
-2. **Retención configurable:** días de retención (mínimo 365, `RN-AUD-02`).
-3. **Archivo automático a `archive/`:** al expirar la retención, se archiva y se purga de la tabla activa *(automatización background post-piloto)*.
-4. **Señales de fraude:** alertas para voids frecuentes, cancelaciones post-orden grande, faltantes de inventario sin ventas (`RN-AUD-03`) *(consulta directa disponible desde F3; alertas en background post-piloto)*.
-5. **Exportación:** CSV de entradas filtradas.
+1. **Visor con filtros:** actor, módulo, acción, entidad y fechas, con paginación (`limit`/`offset` o `page`/`pageSize`).
+2. **Retención configurable:** `security.audit_retention_days` (mínimo 365, default 365, `RN-AUD-02`). Valor menor a 365 → `RETENTION_BELOW_MINIMUM` (validación Zod + servicio).
+3. **Archivo automático a `archive/`:** estructura definida `archive/audit-YYYYMM.jsonl` (una línea JSON redactada por fila, con `id` original); el job de archivado/purga queda como TODO F3-06b post-piloto y nunca se expone como endpoint de edición.
+4. **Señales de fraude:** consulta directa `audit.fraudSignals({ from, to })` sobre `audit_log`; cada señal incluye `entryIds` con las entradas que la sustentan. Las alertas en background y toast son post-piloto.
+5. **Exportación:** CSV de entradas filtradas con columnas `timestamp,actor,action,module,entity_type,entity_id,detail_json`; `detail_json` incluye valores anterior/nuevo redactados.
 
 **Reglas:**
 
-- **ESP-CFG-84**: El log de auditoría es **append-only** e inmutable y redacta secretos (`RN-AUD-06`). Ni el admin **PUEDE** editar entradas (`RN-AUD-05`). Correcciones se hacen con asientos compensatorios.
-- **ESP-CFG-85**: La retención mínima es de 365 días (`RN-AUD-02`). El sistema **NO DEBE** permitir configurar valores menores.
+- **ESP-CFG-84**: El log de auditoría es **append-only** e inmutable y redacta secretos (`RN-AUD-06`). Ni el admin **PUEDE** editar entradas (`RN-AUD-05`). No existe endpoint `update`, `delete`, `purge` ni `clear` de `audit_log`; correcciones se hacen con asientos compensatorios.
+- **ESP-CFG-85**: La retención mínima es de 365 días (`RN-AUD-02`). El sistema **NO DEBE** permitir configurar valores menores; el error canónico es `RETENTION_BELOW_MINIMUM` (`P-26`).
 - **ESP-CFG-86**: Las alertas de fraude se notifican al admin en la UI (badge + toast) cuando estén habilitadas.
 - **ESP-CFG-87**: El tope actual de 500 entradas se elimina en la migración v1→v2 (`ESP-CFG-21`).
+- **ESP-CFG-116 (F3-06)**: El endpoint `audit.exportCsv` es solo `admin`. La exportación omite claves sensibles y limpia texto libre: `pin`, `pin_hash`, `token` y `activation_code` nunca aparecen en el CSV (`P-30`, `RN-AUD-06`). `audit.list` y `audit.fraudSignals` también son solo `admin`.
+
+**Señales de fraude (umbrales por defecto, `F3-06`):**
+
+| Señal | Condición | Umbral / gravedad |
+|---|---|---|
+| Cancelación sospechosa | `comandas/status` con `newValue.status='cancelled'` y motivo atípico (`prueba`, `test`, `error`, `equivoc*`, `cortesía`, `ajuste`, `sin cargo`, `gratis`, `duplicad*`, `temporal`, `sospech*`, `fraude`, `raro`, `sin motivo`, `n/a`) o ≥3 cancelaciones del mismo actor en el rango | Frecuencia 3; cancelación con motivo sospechoso = `high` |
+| Diferencia de caja | `caja/close`: `abs(difference_cents) > 10000` (100 MXN) **o** `expected_cash_cents > 0` y `abs(diff) > 5 %` del esperado; severidad `high` al duplicar cualquiera de los dos umbrales | 100 MXN o 5 % |
+| Ajuste negativo de inventario | `inventario/adjustment` con `qty ≤ -10` unidades; además ≥3 ajustes negativos del mismo actor en el rango | 10 unidades; frecuencia 3 |
+| Descuento anómalo | Entrada de descuento (`action`/`entity`/`detail` o clave `discount`/`descuento`) con `discount_cents > 5000` (50 MXN), porcentaje > 20 % del total o ≥3 descuentos del mismo actor | 50 MXN o 20 %; frecuencia 3 |
+
+Todas las señales son cálculos en vivo sobre `audit_log`; cada una devuelve `entryIds` y no modifica ni borra entradas. Los umbrales por defecto viven en `FRAUD_THRESHOLDS` (`server/modules/auditoria/service.ts`).
 
 **Criterios de aceptación (`P-26`, `P-30`):**
 
 - Exportar CSV de las últimas 100 entradas → archivo descargable con actor, módulo, valores anterior/nuevo (sin PINs ni hashes) (`P-30`).
 - Cambiar retención a 90 días → error `RETENTION_BELOW_MINIMUM` (`P-26`).
+- `audit.list` filtra por actor, módulo, acción, entidad y fechas; la respuesta sigue siendo `AuditEntry[]` paginada con `limit`/`offset` o `page`/`pageSize`.
 
 ---
 
@@ -1151,11 +1164,13 @@ security.rateLimit.set(input: { socket: number; ip: number; commandId: string })
 ### 9.9 `audit.ts` *(delega a `auditoria/service.ts`)*
 
 ```text
-audit.list(input: { actor?: string; module?: string; from?: string; to?: string; limit?: number }): AuditEntry[]
-audit.export(input: AuditFilterInput): { fileUrl: string }
+audit.list(input: AuditFilterInput): AuditEntry[] // filtros actor/actor_id, module, action, entity_type/entity, from, to; paginación limit/offset o page/pageSize
+audit.export(input: AuditFilterInput): { fileUrl: string; fileName: string; count: number; csv: string }
+audit.exportCsv(input: AuditFilterInput): { fileUrl: string; fileName: string; count: number; csv: string }
 audit.retention.get(): { days: number }
-audit.retention.set(input: { days: number; commandId: string }): { ok: true }
-audit.fraudAlerts.list(): FraudAlert[]
+audit.retention.set(input: { days: number; commandId: string }): { ok: true } // <365 → RETENTION_BELOW_MINIMUM
+audit.fraudSignals(input: { from?: string; to?: string }): FraudSignal[] // cada señal incluye entryIds de audit_log
+audit.fraudAlerts.list(input: AuditFilterInput): FraudSignal[] // alias de solo lectura
 ```
 
 ### 9.10 `reports.ts` *(delega a `reportes/service.ts` y `configuracion/service.ts`)*
@@ -1474,6 +1489,7 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 | 1.1 | 18 dic 2026 | Gabriele Grasso | Alineación completa con `docs/reglas.md` v1.2: fronteras `RT-11/RT-12` (routers tRPC delgados + delegación a `service.ts`), permisos estrictos para Cajero en Delivery/Caja, idempotencia compuesta en `print_jobs` + `processed_commands`, `codepage` y `supports_dle_eot` en impresoras, bypass auditado "Solo KDS" en onboarding, redacción de secretos en `audit_log`, unificación de eventos/referencias y cierre de decisiones `D-01..D-08`. Normalización de valores canónicos (`restaurante`/`bar`/`taqueria`/`cafeteria`, `kitchen`/`bar`, `printers` con estaciones `kitchen`/`bar`/`cashier`/`expo`), `feature_flags` por `(key, profile_id)` y `printer_routes` por estación + override de categoría |
 | 1.2 | 18 dic 2026 | Gabriele Grasso | Alineación con `docs/reglas.md` v1.4: idempotencia rechaza `commandId` reutilizado con payload distinto (`CONFLICT` + auditoría), cliente genera/preserva `commandId` desde el primer intento y en producción la identidad tRPC solo viene del Bearer token de sesión |
 | 1.6 | 18 dic 2026 | Buffy | F3-05: checklist de onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" con motivo y auditoría `onboarding_bypass`, purga del PIN inicial al completar o cambiar PIN, modo consulta tras completar, evento `onboarding:completed`, y reglas P-23/P-29 en perfil/estaciones |
+| 1.7 | 18 dic 2026 | Buffy | F3-06: retención ≥365 con `RETENTION_BELOW_MINIMUM`, exportación CSV sin secretos (`audit.exportCsv`), visor paginado con filtros, señales de fraude (`audit.fraudSignals`: cancelación sospechosa/frecuente, diferencia de caja, ajuste negativo de inventario, descuento anómalo) y estructura de archivo `archive/audit-YYYYMM.jsonl` (job post-piloto F3-06b) |
 
 **Instrucciones de versionado:**
 

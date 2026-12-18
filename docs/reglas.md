@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.11 — Final |
+| **Versión** | 1.12 — Final |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -445,8 +445,8 @@ received/preparing/ready → cancelled
 ### 6.10 Auditoría y antifraude 🟡
 
 - **RN-AUD-01**: **Toda transacción, devolución, ajuste o acción sensible** genera entrada con actor, módulo, evento, detalle (incluyendo `previous_value` y `new_value` en mutaciones de configuración), `commandId` y timestamp (ya existe ✅).
-- **RN-AUD-02**: Retención objetivo ≥ 1 año (365 días) con 3 meses de acceso inmediato (referencia PCI req. 10 [14]). *El tope actual de 500 entradas es insuficiente; migrar a tabla append-only con archivo.*
-- **RN-AUD-03**: Señales monitoreadas con alertas automáticas: voids/reembolsos/descuentos frecuentes del mismo empleado; orden grande + cancelación inmediata; faltantes de inventario sin ventas que los expliquen [6].
+- **RN-AUD-02**: Retención objetivo ≥ 1 año (365 días) con 3 meses de acceso inmediato (referencia PCI req. 10 [14]). La retención es configurable en `security.audit_retention_days` (default 365); un valor menor a 365 se rechaza con `RETENTION_BELOW_MINIMUM` (`P-26`). La tabla es append-only; el archivo histórico se define como `archive/audit-YYYYMM.jsonl` (job de archivado post-piloto F3-06b, nunca endpoint de edición).
+- **RN-AUD-03**: Señales monitoreadas con alertas automáticas: voids/reembolsos/descuentos frecuentes del mismo empleado; orden grande + cancelación inmediata; faltantes de inventario sin ventas que los expliquen [6]. Implementación F3-06: consulta `audit.fraudSignals` sobre `audit_log` con umbrales por defecto (cancelación con motivo atípico o ≥3 del mismo actor; diferencia de caja >100 MXN o >5 % del esperado; ajuste negativo de inventario ≥10 unidades o ≥3 del mismo actor; descuento >50 MXN o >20 % del total o ≥3 del mismo actor). Cada señal referencia `entryIds` de `audit_log`.
 - **RN-AUD-04**: Cada irregularidad debe rastrearse hasta la persona responsable [16].
 - **RN-AUD-05**: El log de auditoría es inmutable; ni el admin lo edita. Correcciones se hacen con asientos compensatorios.
 - **RN-AUD-06**: El servicio de auditoría **NO DEBE** registrar secretos ni credenciales (`pin`, `pin_hash`, códigos de activación, tokens de sesión); dichos campos se redactan antes de escribir en `audit_log`.
@@ -742,7 +742,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.9 | 18 dic 2026 | F3-03: `RN-KDS-08` implementada: presencia KDS por heartbeat/ack en `kds_acks.updated_at` y sockets activos, `kds:heartbeat`, umbral `kds.offline_threshold_seconds` (default 90 s), fallback `order_delta` idempotente con aviso `kds:fallback_activated` a Caja/Admin, auditoría `kds:fallback_activated` con `station_id` y comportamiento `missing_printer` documentado |
 | 1.10 | 18 dic 2026 | F3-04: `RN-BAK-01/02/03` completadas: job automático cada `backups.interval_minutes` (default 15 min) con `wal_checkpoint(TRUNCATE)` + copia verificada `auto-<timestamp>.db`, reintentos con backoff y ejecución de pendiente al arrancar; respaldos `pre-close`/`post-close` al cierre de turno; copia diaria atómica a `external_path` con advertencia/reintento; health reporta DB, cola de impresión, última migración v2, respaldos local/auto/externo >24 h como advertencia; `restore:completed` y preservación `.bak` antes del swap |
 | 1.11 | 18 dic 2026 | F3-05: onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" auditado (`onboarding_bypass`), purga del PIN inicial, modo consulta tras completar, evento `onboarding:completed`, P-23 (estación activa sin impresora) y P-29 (estación con comandas abiertas `STATION_IN_USE`); `RN-CFG-02/04` actualizadas |
+| 1.12 | 18 dic 2026 | F3-06: retención de auditoría ≥365 (`RETENTION_BELOW_MINIMUM`, P-26), exportación CSV filtrada sin secretos (P-30), visor paginado, señales de fraude con umbrales y referencias a `audit_log`, estructura `archive/audit-YYYYMM.jsonl` (job F3-06b post-piloto); `RN-AUD-02/03` actualizadas |
 
 ---
 
-*Fin del documento v1.11. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.12. Toda modificación se versiona aquí antes de tocarse el código.*
