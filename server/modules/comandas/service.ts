@@ -28,11 +28,19 @@ import { createAuditService } from "../auditoria/service";
 import { getProduct, resolveProductStation } from "../catalogo/service";
 import {
   ConfiguracionError,
+  DEFAULT_ACTIVE_PROFILE,
+  getActiveProfile,
   getSetting,
   resolvePrinterRoute,
+  resolveProfileFeatureFlags,
 } from "../configuracion/service";
 import { createDelivery, syncDeliveryFromOrders } from "../delivery/service";
-import { enqueueOrderDelta, type OrderDeltaData } from "../impresion/service";
+import {
+  enqueueExpoTicket,
+  enqueueOrderDelta,
+  type ExpoTicketData,
+  type OrderDeltaData,
+} from "../impresion/service";
 import { consumeOrderStock, restoreOrderStock } from "../inventario/service";
 import { getKdsStationPresence } from "../tiempo-real/service";
 import { getTable, type TableEntry } from "../mesas/service";
@@ -198,7 +206,7 @@ function auditFor(tx: PosTransaction, context: ComandasMutationContext) {
   });
 }
 
-function stationPrinterId(db: SqliteDb, station: Station): string | null {
+function stationPrinterId(db: SqliteDb, station: Station | "expo"): string | null {
   try {
     return resolvePrinterRoute(db, {
       categoryId: null,
@@ -208,6 +216,51 @@ function stationPrinterId(db: SqliteDb, station: Station): string | null {
     if (error instanceof ConfiguracionError && error.code === "MISSING_PRINTER") return null;
     throw error;
   }
+}
+
+function expoTicketDataFor(
+  orders: Order[],
+  context: ComandasMutationContext,
+  delivery: Delivery | null,
+): ExpoTicketData {
+  const first = orders[0]!;
+  const groups = (["kitchen", "bar"] as const)
+    .map(station => ({
+      station,
+      items: orders
+        .filter(order => order.station === station)
+        .flatMap(order =>
+          order.items.map(item => ({
+            qty: item.qty,
+            name: item.name,
+            ...(item.note ? { note: item.note } : {}),
+          })),
+        ),
+    }))
+    .filter(group => group.items.length > 0);
+  return {
+    orderId: first.code,
+    ...(first.tableName ? { tableLabel: first.tableName } : {}),
+    createdAt: hhmmOf(first.createdAt),
+    customerLabel: first.tableName ?? first.customerName,
+    waiterName: context.actorName,
+    groups,
+    totalItems: orders.reduce(
+      (total, order) => total + order.items.reduce((sum, item) => sum + item.qty, 0),
+      0,
+    ),
+    sentAt: hhmmOf(first.createdAt),
+    groupId: first.groupId.slice(0, 4),
+    ...(delivery
+      ? {
+          channel: {
+            customerName: delivery.customerName,
+            channel: delivery.type,
+            ...(delivery.type === "delivery" ? { address: delivery.address } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 function hhmmOf(iso: string): string {
@@ -324,6 +377,18 @@ export function createOrder(
     throw new ComandasError("INVALID_INPUT", `Origen desconocido: ${String(input.origin)}`);
   }
 
+  const activeProfile = getActiveProfile(db)?.id ?? DEFAULT_ACTIVE_PROFILE;
+  const featureFlags = resolveProfileFeatureFlags(db, activeProfile);
+  if (input.origin === "table" && !featureFlags["tables.enabled"]) {
+    throw new ComandasError("INVALID_INPUT", "El perfil activo no tiene mesas activas.");
+  }
+  if (input.origin === "delivery" && !featureFlags["delivery.enabled"]) {
+    throw new ComandasError("INVALID_INPUT", "El perfil activo no tiene delivery activo.");
+  }
+  if (input.origin === "pickup" && !featureFlags["pickup.enabled"]) {
+    throw new ComandasError("INVALID_INPUT", "El perfil activo no tiene retiro activo.");
+  }
+
   let table: TableEntry | null = null;
   if (input.origin === "table") {
     if (!input.tableId) throw new ComandasError("INVALID_INPUT", "Selecciona una mesa.");
@@ -352,10 +417,18 @@ export function createOrder(
     if (!Number.isInteger(qty) || qty < 1) {
       throw new ComandasError("INVALID_INPUT", "La cantidad solicitada no es válida.");
     }
+    const productStation = resolveProductStation(db, product.id);
+    // RN-CFG-03: una estación desactivada redirige su producción a la otra.
+    const station: Station =
+      productStation === "bar" && !featureFlags["bar.enabled"]
+        ? "kitchen"
+        : productStation === "kitchen" && !featureFlags["kitchen.enabled"]
+          ? "bar"
+          : productStation;
     return {
       product,
       qty,
-      station: resolveProductStation(db, product.id),
+      station,
       note: line.note?.trim() || null,
     };
   });
@@ -564,6 +637,27 @@ export function createOrder(
       ...(fallbackJobId ? { jobId: fallbackJobId } : {}),
       ...(fallbackError ? { error: fallbackError } : {}),
     });
+  }
+
+  // Expo consolidado: solo con `expo.enabled=true` y `print.expo_always=true`.
+  if (
+    createdOrders.length > 0 &&
+    featureFlags["expo.enabled"] &&
+    getSetting(db, "print.expo_always")?.value === true
+  ) {
+    const expoPrinterId = stationPrinterId(db, "expo");
+    if (expoPrinterId) {
+      enqueueExpoTicket(
+        db,
+        {
+          commandId: printCommandId,
+          printerId: expoPrinterId,
+          groupId,
+          data: expoTicketDataFor(createdOrders, context, delivery),
+        },
+        { clock: () => new Date(timestamp) },
+      );
+    }
   }
 
   if (input.paymentMethod) {

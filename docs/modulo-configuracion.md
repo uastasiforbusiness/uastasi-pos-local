@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.7 — Aprobado |
+| **Versión** | 1.8 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
-| **Documento padre** | `docs/reglas.md` v1.11 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
+| **Documento padre** | `docs/reglas.md` v1.13 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
 | **Documentos relacionados** | `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
@@ -328,6 +328,7 @@ CREATE INDEX idx_feature_flags_profile ON feature_flags(profile_id);
 **Reglas:**
 
 - **ESP-CFG-09**: Un flag **PUEDE** tener un override (`is_override=1`) para activarlo o desactivarlo en un perfil respecto al default. El override **NO** cambia el perfil activo (`RN-CFG-03`). Para La Recaída Bar (perfil `bar`) se activa `kitchen.enabled=true` con `is_override=1` (D-05).
+- **Perfil `bar` de La Recaída (F3-08):** al sembrar una instalación nueva, `bar` queda con flags efectivos `kitchen.enabled=true` (override, default `false`), `bar.enabled=true` (heredado, default `true`), `delivery.enabled=false`, `pickup.enabled=false`, `tables.enabled=true`, `expo.enabled=false` y `kds.enabled=true`. El perfil activo por defecto sigue siendo `restaurante`; el administrador activa `bar` cuando corresponde.
 - **ESP-CFG-10**: Si `kitchen.enabled=true` en el perfil activo y `onboarding.no_printer_mode=false`, **DEBE** existir al menos una impresora activa de estación `kitchen` o un fallback definido. Lo mismo aplica a `bar.enabled=true` con estación `bar`. De lo contrario, la escritura se rechaza (`ESP-CFG-02`).
 - **ESP-CFG-11**: Cambiar `kitchen.enabled` o `bar.enabled` de `true` a `false` con comandas pendientes en esa estación **DEBE** rechazarse con error `STATION_IN_USE`.
 
@@ -636,18 +637,17 @@ La migración se ejecuta en la **Fase F2** de la hoja de ruta del Documento Maes
 
 ### 8.2 Sección 2 — Perfil y módulos activos
 
-**Estado en el repo:** 🟡 Parcial (`profileDefaults` y features en el blob; sin UI ni overrides)
+**Estado en el repo:** ✅ Implementado (F3-08: `business.profile.state/validate/configure`, `feature_flags` con overrides, UI sección 2 conectada y coherencia en servidor)
 
 **Propósito:** configurar el perfil de negocio (`restaurante`/`bar`/`taqueria`/`cafeteria`) y los módulos activos, con overrides independientes (`D-05`).
 
-**Funcionalidad:**
+**Funcionalidad (F3-08):**
 
-1. **Selector de perfil:** botones para los 4 perfiles. Al seleccionar, se muestran los defaults de features para ese perfil.
-2. **Toggles de módulos activos:** cocina, barra, delivery, retiro, mesas, expo, KDS. Cada toggle puede ser:
-   - **Heredado del perfil** (`is_override=0`)
-   - **Override manual** (`is_override=1`, activo o inactivo explícitamente)
-3. **Indicador de coherencia:** si un flag requiere infraestructura faltante (ej. cocina sin impresora cuando `no_printer_mode=false`), se muestra advertencia en rojo y bloquea guardar.
-4. **Bloqueo por comandas pendientes:** si cambia un perfil con comandas pendientes, se rechaza (`RN-MES-02`).
+1. **Selector de perfil:** 4 perfiles (`restaurante`, `bar`, `taqueria`, `cafeteria`). Al seleccionar, el adaptador presenta los flags efectivos del perfil calculados por el servidor (solo Admin puede leerlos o guardar).
+2. **Toggles de módulos activos:** cocina, barra, delivery, retiro, mesas, expo, KDS. Cada toggle muestra insignia `Heredado` (`is_override=0`) u `Override` (`is_override=1`); «Heredar del perfil» restaura el default del perfil.
+3. **Indicador de coherencia:** insignia `Coherente`/`Incoherente` y alerta roja con los errores devueltos por `business.profile.validate` (borrador) y por `business.profile.state` (estado guardado). Si falta impresora para una estación activa o hay comandas pendientes, se bloquea «Guardar cambios» y el servidor rechaza igualmente la escritura.
+4. **Bloqueo por comandas pendientes:** si cambia de perfil con comandas pendientes, el borrador queda `Incoherente` y `profile.set`/`profile.configure` devuelve `PENDING_ORDERS_EXIST` (`RN-MES-02`, P-17).
+5. **Runtime:** al crear una comanda, una estación desactivada redirige su producción a la otra; el flag `expo.enabled` junto con `print.expo_always=true` controla el encolado de `expo_ticket`.
 
 **Reglas:**
 
@@ -1077,7 +1077,10 @@ business.get(): BusinessInfo
 business.update(input: BusinessUpdateInput & { commandId: string }): BusinessInfo
 
 business.profile.list(): BusinessProfile[]
+business.profile.state(): { activeProfileId, profiles, flagsByProfile, coherence }
+business.profile.validate(input: { profileId: string; flags?: Array<{ key: string; enabled: boolean }> }): ProfileCoherence
 business.profile.set(input: { profileId: string; commandId: string }): { ok: true }
+business.profile.configure(input: { profileId: string; flags: Array<{ key: string; enabled: boolean }>; commandId: string }): { ok: true; profileId; changedProfile; changedFlags }
 
 business.featureFlags.list(input: { profileId?: string }): FeatureFlag[]
 business.featureFlags.set(input: { key: string; profileId: string; enabled: boolean; commandId: string }): { ok: true }
@@ -1227,8 +1230,8 @@ Todos los eventos llevan `eventId`, `commandId`, `deviceId`, `actor`, `timestamp
 | Evento | Emisor | Receptores | Payload mínimo |
 |---|---|---|---|
 | `settings:updated` | Server | Estaciones conectadas (filtrado por rol) | `key`, `category`, `commandId` |
-| `featureFlags:updated` | Server | Estaciones conectadas | `flags` activos, `commandId` |
-| `profile:changed` | Server | Estaciones conectadas | `newProfileId`, `commandId` |
+| `featureFlags:updated` | Server | Admin, Caja, Mesero, Cocina | `flags`, `flags_diff { flag: { from, to } }`, `actor_id`, `commandId` |
+| `profile:changed` | Server | Admin, Caja, Mesero, Cocina | `from`, `to`, `newProfileId`, `actor_id`, `commandId` |
 | `tables:updated` | Server | Mesero, Caja, Admin | `zoneId`, `tableId`, `action` (`create`/`update`/`deactivate`/`move`) |
 | `employees:updated` | Server | Caja, Admin | `employeeId`, `action` |
 | `printers:updated` | Server | Caja, Admin | `printerId`, `action` |
@@ -1490,6 +1493,7 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 | 1.2 | 18 dic 2026 | Gabriele Grasso | Alineación con `docs/reglas.md` v1.4: idempotencia rechaza `commandId` reutilizado con payload distinto (`CONFLICT` + auditoría), cliente genera/preserva `commandId` desde el primer intento y en producción la identidad tRPC solo viene del Bearer token de sesión |
 | 1.6 | 18 dic 2026 | Buffy | F3-05: checklist de onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" con motivo y auditoría `onboarding_bypass`, purga del PIN inicial al completar o cambiar PIN, modo consulta tras completar, evento `onboarding:completed`, y reglas P-23/P-29 en perfil/estaciones |
 | 1.7 | 18 dic 2026 | Buffy | F3-06: retención ≥365 con `RETENTION_BELOW_MINIMUM`, exportación CSV sin secretos (`audit.exportCsv`), visor paginado con filtros, señales de fraude (`audit.fraudSignals`: cancelación sospechosa/frecuente, diferencia de caja, ajuste negativo de inventario, descuento anómalo) y estructura de archivo `archive/audit-YYYYMM.jsonl` (job post-piloto F3-06b) |
+| 1.8 | 18 dic 2026 | Buffy | F3-08: sección 2 conectada a `business.profile.state/validate/configure`, UI con selector de perfil, toggles heredado/override, coherencia visual y bloqueo por comandas; override La Recaída `bar` (`kitchen.enabled=true`, `bar.enabled=true`), runtime de flags en Comandas/Impresión (`expo_ticket`), payloads `profile:changed { from, to, actor_id }` y `featureFlags:updated { flags_diff, actor_id }` por Socket.io |
 
 **Instrucciones de versionado:**
 
@@ -1498,4 +1502,4 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 
 ---
 
-*Fin del documento v1.2. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.8. Toda modificación se versiona aquí antes de tocarse el código.*

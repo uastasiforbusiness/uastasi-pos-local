@@ -10,6 +10,7 @@ import { serveStatic } from "./static";
 import { LocalPosStore } from "../pos/store";
 import { publishServerEvent, registerPosSocket } from "../pos/socketServer";
 import { RespaldosEvents, RespaldosEventEmitter } from "../modules/respaldos/events";
+import { subscribeConfiguracionEvents } from "../modules/configuracion/events";
 import { startAutomaticBackupScheduler } from "../modules/respaldos/service";
 import { createPinLoginHandler } from "../pos/authHttp";
 import {
@@ -77,6 +78,11 @@ export async function startServer() {
   assertSocketCorsConfig(socketCors, nodeEnv);
   const io = new SocketIOServer(server, { cors: socketCors });
   registerPosSocket(io, posStore, { allowedOrigins, nodeEnv });
+  // F3-08: eventos de Configuración (perfil/flags/impresoras/onboarding) al Tiempo Real.
+  const unsubscribeConfigEvents = subscribeConfiguracionEvents(event => {
+    publishServerEvent(io, posStore, event.type, event.payload as unknown as Record<string, unknown>);
+  });
+  server.once("close", () => unsubscribeConfigEvents());
   // F3-04: job de respaldos automáticos cada `backups.interval_minutes` (15 min)
   // + copia externa diaria. Emite `backup:completed` a Admin vía Tiempo Real.
   const backupScheduler = startAutomaticBackupScheduler(posStore.getDatabaseClient(), {

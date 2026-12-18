@@ -1,6 +1,6 @@
 # Eventos de dominio y contratos Socket.io
 
-**Versión:** 1.3 · **Fecha:** 18 dic 2026
+**Versión:** 1.4 · **Fecha:** 18 dic 2026
 
 **Fuentes normativas:** `docs/reglas.md` §8 (contratos de eventos), §6.14 (tiempo real), §7 (permisos); `docs/esquema-v2.md` §4 (contratos Socket.io); `docs/contratos-modulos.md` (dependencias entre módulos).
 
@@ -31,8 +31,8 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 | `printers:updated` | Configuración | `EventEnvelope & { printerId, action: create \| update \| deactivate }` | Configuración, Impresión, Caja, Admin | `cashier`, `admin` |
 | `inventory:lowStock` | Inventario | `EventEnvelope & { productId, stock, minStock }` | Inventario, POS (Catálogo), Admin | `cashier`, `admin` |
 | `settings:updated` | Configuración | `EventEnvelope & { key, category }` | Configuración, estaciones conectadas | `cashier`, `admin` |
-| `featureFlags:updated` | Configuración | `EventEnvelope & { profileId, flags }` | Configuración, estaciones conectadas | `kitchen`, `waiter`, `cashier`, `admin` |
-| `profile:changed` | Configuración | `EventEnvelope & { newProfileId }` | Configuración, estaciones conectadas | `kitchen`, `waiter`, `cashier`, `admin` |
+| `featureFlags:updated` | Configuración | `EventEnvelope & { profileId, flags, flags_diff: Record<string, { from, to }>, actor_id }` | Configuración, estaciones conectadas | `kitchen`, `waiter`, `cashier`, `admin` |
+| `profile:changed` | Configuración | `EventEnvelope & { newProfileId, from, to, actor_id }` | Configuración, estaciones conectadas | `kitchen`, `waiter`, `cashier`, `admin` |
 | `tables:updated` | Mesas | `EventEnvelope & { zoneId?, tableId, action: create \| update \| deactivate \| move }` | Mesas, Comandas, Caja, Admin | `waiter`, `cashier`, `admin` |
 | `employees:updated` | Personal | `EventEnvelope & { employeeId, action: create \| update \| deactivate }` | Personal, Caja, Admin | `cashier`, `admin` |
 | `onboarding:statusChanged` | Configuración | `EventEnvelope & { checklist }` | Configuración, Admin | `admin` |
@@ -53,7 +53,7 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 - `shift:closed` reporta el corte en centavos: `differenceCents = countedCents − expectedCents` (`RN-CAJ-03/04`).
 - `inventory:lowStock` se dispara cuando `stock <= minStock` con `trackStock=true`; `stock` es la proyección del ledger y puede ser fraccionario en insumos (`RN-DAT-03`).
 - `settings:updated` publica la clave completa (`categoria.campo`) y su categoría; el valor se consulta por servicio para no filtrar datos sensibles.
-- `featureFlags:updated` y `profile:changed` son globales de estación: no llevan datos de ventas ni de empleados.
+- `featureFlags:updated` y `profile:changed` son globales de estación: no llevan datos de ventas ni de empleados. `flags_diff` incluye solo los flags cuyo valor efectivo cambió (`from` → `to`); `profile:changed` incluye perfil anterior (`from`), nuevo (`to`) y `actor_id` del administrador.
 - `tables:updated` publica la acción ya confirmada; el estado `free`/`occupied` sigue siendo derivado de Comandas (`RN-MES-01`).
 - `employees:updated` nunca incluye `pin_hash` ni PIN (`RN-PER-03`, RN-AUD-06).
 - `backup:completed.fileId` es el nombre del archivo `.db`; `size` en bytes y `durationMs` de la creación. El job automático usa `auto-<timestamp>.db` y audita `kind='auto'`; el cierre de turno usa `pre-close-<shift_id>.db` / `post-close-<shift_id>.db`.

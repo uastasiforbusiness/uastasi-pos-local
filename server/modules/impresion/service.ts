@@ -20,7 +20,7 @@ import { PrinterHealthMonitor } from "./health";
 import { PrintJobsRepo, type Clock } from "./repo";
 import { PRINT_JOBS_DDL, PRINT_JOBS_INDEXES } from "./schema";
 import { render, renderTestPrint, type OrderDeltaData, type TestPrintData } from "./templates";
-export type { OrderDeltaData } from "./templates";
+export type { ExpoTicketData, OrderDeltaData } from "./templates";
 import type {
   Codepage,
   DocumentType,
@@ -403,6 +403,44 @@ export function enqueueOrderDelta(
       documentType: "order_delta",
       documentId: input.orderId,
       doc: render("order_delta", input.data),
+      ...(input.meta ? { meta: input.meta } : {}),
+    },
+  ]);
+}
+
+export type ExpoTicketJobInput = {
+  commandId: string;
+  printerId: string;
+  groupId: string;
+  data: import("./templates").ExpoTicketData;
+  meta?: Record<string, unknown>;
+};
+
+/**
+ * Encola el ticket consolidado de expo (`expo_ticket`) que Comandas ya decidió
+ * según `expo.enabled` + `settings.print.expo_always`. Usa la misma llave
+ * idempotente `(command_id, printer_id, document_type)`.
+ */
+export function enqueueExpoTicket(
+  db: SqliteDb,
+  input: ExpoTicketJobInput,
+  options: { clock?: Clock } = {},
+): string[] {
+  ensurePrintJobsSchema(db);
+  const service = createPrintService({
+    repo: new PrintJobsRepo(
+      db as unknown as ConstructorParameters<typeof PrintJobsRepo>[0],
+      options.clock,
+    ),
+    printers: createSqlitePrinterRegistry(db),
+    clock: options.clock,
+  });
+  return service.enqueueJobs(input.commandId, [
+    {
+      printerId: input.printerId,
+      documentType: "expo_ticket",
+      documentId: input.groupId,
+      doc: render("expo_ticket", input.data),
       ...(input.meta ? { meta: input.meta } : {}),
     },
   ]);

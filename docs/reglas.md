@@ -4,12 +4,12 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.12 — Final |
+| **Versión** | 1.13 — Final |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
 | **Estado** | Aprobado para implementación |
-| **Documento complementario** | `docs/modulo-configuracion.md` v1.1 · `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
+| **Documento complementario** | `docs/modulo-configuracion.md` v1.8 · `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
 
@@ -455,7 +455,7 @@ received/preparing/ready → cancelled
 
 - **RN-CFG-01**: Instalación nueva **bloqueada hasta activación**: PIN de admin definido + al menos un usuario de Caja y uno de estación productiva activa (rol `kitchen`, que cubre Cocina y Barra; no existe rol `bar`); los PIN iniciales deben ser distintos entre sí y del PIN de admin; sin PINes predeterminados en producción (ya existe ✅).
 - **RN-CFG-02**: El PIN de activación inicial es desechable y se purga de disco al completar el onboarding o al cambiar/restablecer el PIN de un empleado; la purga deja un marcador sin secretos y audita `initial_pin_purged`.
-- **RN-CFG-03**: Perfiles por giro (`restaurante`/`bar`/`taqueria`/`cafeteria`) definen zonas, defaults y navegación, junto con `feature_flags` que admiten overrides independientes por perfil (ej. activar `kitchen.enabled=true` dentro del perfil `bar` sin cambiar de perfil, D-05).
+- **RN-CFG-03**: Perfiles por giro (`restaurante`/`bar`/`taqueria`/`cafeteria`) definen zonas, defaults y navegación, junto con `feature_flags` que admiten overrides independientes por perfil (ej. activar `kitchen.enabled=true` dentro del perfil `bar` sin cambiar de perfil, D-05). Implementación F3-08: una instalación nueva siembra el perfil `bar` con `kitchen.enabled=true` (`is_override=1`) y `bar.enabled=true` (`is_override=0`, default del perfil); al crear comandas una estación desactivada redirige su producción a la otra y `expo.enabled` + `print.expo_always=true` controla la impresión de `expo_ticket`.
 - **RN-CFG-04**: Checklist de go-live de 7 ítems: perfil configurado, admin con PIN, impresora (o modo "Solo KDS"), categoría y producto, zona/mesa o delivery, método de pago activo y **test print exitoso** (o bypass "Solo KDS" con motivo obligatorio y auditoría `onboarding_bypass` con motivo, actor y timestamp). El bypass libera la operación sin impresora y mantiene el fallback papel de KDS.
 - **RN-CFG-05**: IP LAN del server fija (reserva DHCP); la dirección de estaciones se muestra en el panel de servidor (ya existe ✅).
 
@@ -575,8 +575,8 @@ Todo evento lleva `eventId`, `commandId`, `deviceId`, `actor`, `timestamp` y nú
 | `printers:updated` | Server | Caja, Admin | `printerId`, `action` |
 | `inventory:lowStock` | Server | Admin, POS | `productId`, `stock`, `minStock` |
 | `settings:updated` | Server | Estaciones conectadas | `key`, `category`, `commandId` |
-| `featureFlags:updated` | Server | Estaciones conectadas | `flags`, `commandId` |
-| `profile:changed` | Server | Estaciones conectadas | `newProfileId`, `commandId` |
+| `featureFlags:updated` | Server | Estaciones conectadas | `flags`, `flags_diff { flag: { from, to } }`, `actor_id`, `commandId` |
+| `profile:changed` | Server | Estaciones conectadas | `from`, `to`, `newProfileId`, `actor_id`, `commandId` |
 | `tables:updated` | Server | Mesero, Caja, Admin | `zoneId`, `tableId`, `action` |
 | `employees:updated` | Server | Caja, Admin | `employeeId`, `action` |
 | `onboarding:statusChanged` | Server | Admin | `checklist`, `commandId` |
@@ -742,8 +742,9 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.9 | 18 dic 2026 | F3-03: `RN-KDS-08` implementada: presencia KDS por heartbeat/ack en `kds_acks.updated_at` y sockets activos, `kds:heartbeat`, umbral `kds.offline_threshold_seconds` (default 90 s), fallback `order_delta` idempotente con aviso `kds:fallback_activated` a Caja/Admin, auditoría `kds:fallback_activated` con `station_id` y comportamiento `missing_printer` documentado |
 | 1.10 | 18 dic 2026 | F3-04: `RN-BAK-01/02/03` completadas: job automático cada `backups.interval_minutes` (default 15 min) con `wal_checkpoint(TRUNCATE)` + copia verificada `auto-<timestamp>.db`, reintentos con backoff y ejecución de pendiente al arrancar; respaldos `pre-close`/`post-close` al cierre de turno; copia diaria atómica a `external_path` con advertencia/reintento; health reporta DB, cola de impresión, última migración v2, respaldos local/auto/externo >24 h como advertencia; `restore:completed` y preservación `.bak` antes del swap |
 | 1.11 | 18 dic 2026 | F3-05: onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" auditado (`onboarding_bypass`), purga del PIN inicial, modo consulta tras completar, evento `onboarding:completed`, P-23 (estación activa sin impresora) y P-29 (estación con comandas abiertas `STATION_IN_USE`); `RN-CFG-02/04` actualizadas |
+| 1.13 | 18 dic 2026 | F3-08: perfil y feature flags con coherencia antes de guardar (impresoras, comandas pendientes y estaciones en uso), override La Recaída `bar` con cocina y barra activas, `PENDING_ORDERS_EXIST` al cambiar de perfil con comandas (`P-17`), redirección runtime de estaciones y `expo.enabled`/`expo_ticket`, payloads de eventos `profile:changed { from, to, actor_id }` y `featureFlags:updated { flags_diff, actor_id }` por Socket.io a Admin/Caja/Mesero/Cocina; `RN-CFG-03` actualizada |
 | 1.12 | 18 dic 2026 | F3-06: retención de auditoría ≥365 (`RETENTION_BELOW_MINIMUM`, P-26), exportación CSV filtrada sin secretos (P-30), visor paginado, señales de fraude con umbrales y referencias a `audit_log`, estructura `archive/audit-YYYYMM.jsonl` (job F3-06b post-piloto); `RN-AUD-02/03` actualizadas |
 
 ---
 
-*Fin del documento v1.12. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.13. Toda modificación se versiona aquí antes de tocarse el código.*
