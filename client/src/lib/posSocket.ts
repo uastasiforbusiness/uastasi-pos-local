@@ -1,15 +1,9 @@
 import { io } from "socket.io-client";
+import { newCommandId } from "./commandId";
 
 export type SocketResult<T> = { ok: boolean; data?: T; error?: string; code?: string };
 
-function randomId(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `cmd-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-const deviceId = randomId();
+const deviceId = newCommandId();
 
 // Sin conexión automática: Socket.io exige token de sesión en el handshake.
 export const posSocket = io({
@@ -51,12 +45,21 @@ export async function loginWithPin<T>(pin: string): Promise<T> {
  */
 function withCommandId(payload: unknown): unknown {
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    return { commandId: randomId() };
+    return { commandId: newCommandId() };
   }
   const record = payload as Record<string, unknown>;
   const current = record.commandId;
   if (typeof current === "string" && current.trim().length > 0) return payload;
-  return { ...record, commandId: randomId() };
+  return { ...record, commandId: newCommandId() };
+}
+
+/**
+ * Pide el snapshot filtrado por rol (`state:request` → `state:snapshot`).
+ * El snapshot llega por evento `state:snapshot` solo a este socket; el ack
+ * confirma que el servidor atendió la solicitud.
+ */
+export function requestStateSnapshot(lastSeq = 0): Promise<void> {
+  return requestPos<void>("state:request", { lastSeq });
 }
 
 export function requestPos<T>(event: string, payload: unknown = {}): Promise<T> {
