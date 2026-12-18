@@ -9,9 +9,10 @@
 import { z } from "zod";
 
 import {
-  findProcessedCommand,
   ensureProcessedCommandsSchema,
+  replayProcessedCommand,
   runIdempotentCommand,
+  type IdempotentCommand,
 } from "../../middlewares/idempotency";
 import {
   createPrinter,
@@ -143,6 +144,26 @@ function toMutationContext(
   };
 }
 
+function commandContext(
+  ctx: { actor: { id: string; name: string }; deviceId?: string | null; ip?: string | null },
+  input: { commandId: string },
+  module: string,
+  entity: string,
+  entityId?: string,
+): IdempotentCommand {
+  return {
+    commandId: input.commandId,
+    module,
+    payload: input,
+    actorId: ctx.actor.id,
+    actorName: ctx.actor.name,
+    deviceId: ctx.deviceId ?? null,
+    ip: ctx.ip ?? null,
+    entity,
+    entityId: entityId ?? input.commandId,
+  };
+}
+
 export const printersRouter = router({
   list: adminQuery(printerListSchema, ({ ctx, input }) =>
     listPrinters(ctx.db.connection, { activeOnly: input?.activeOnly }),
@@ -164,7 +185,7 @@ export const printersRouter = router({
     };
     return runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "configuracion" },
+      commandContext(ctx, input, "configuracion", "printers", normalized.id),
       (tx) => createPrinter(tx, normalized),
     ).result;
   }),
@@ -186,7 +207,7 @@ export const printersRouter = router({
     };
     return runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "configuracion" },
+      commandContext(ctx, input, "configuracion", "printers", printerId),
       (tx) => updatePrinter(tx, normalized),
     ).result;
   }),
@@ -195,7 +216,7 @@ export const printersRouter = router({
     const printerId = requirePrinterId(input);
     runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "configuracion" },
+      commandContext(ctx, input, "configuracion", "printers", printerId),
       (tx) =>
         deactivatePrinter(tx, {
           ...toMutationContext(ctx, input.commandId),
@@ -208,8 +229,9 @@ export const printersRouter = router({
   test: adminMutation(printerTestSchema, async ({ ctx, input }) => {
     const printerId = requirePrinterId(input);
     ensureProcessedCommandsSchema(ctx.db.connection);
-    const previous = findProcessedCommand(ctx.db.connection, input.commandId);
-    if (previous) return JSON.parse(previous.result_json) as unknown;
+    const command = commandContext(ctx, input, "impresion", "printers", printerId);
+    const previous = replayProcessedCommand<unknown>(ctx.db.connection, command);
+    if (previous) return previous.result;
 
     const printer = getPrinter(ctx.db.connection, printerId);
     if (!printer) {
@@ -250,7 +272,7 @@ export const printersRouter = router({
     });
     return runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "impresion" },
+      command,
       () => result,
     ).result;
   }),
@@ -291,7 +313,7 @@ export const printerRoutesRouter = router({
     const categoryId = input.categoryId?.trim() || null;
     runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "configuracion" },
+      commandContext(ctx, input, "configuracion", "printer_routes", input.id),
       (tx) =>
         setPrinterRoute(tx, {
           ...toMutationContext(ctx, input.commandId),
@@ -308,7 +330,7 @@ export const printerRoutesRouter = router({
   delete: adminMutation(routeDeleteSchema, ({ ctx, input }) => {
     runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "configuracion" },
+      commandContext(ctx, input, "configuracion", "printer_routes", input.id),
       (tx) =>
         deletePrinterRoute(tx, {
           ...toMutationContext(ctx, input.commandId),
@@ -358,7 +380,7 @@ export const printJobsRouter = router({
     const runtime = getPrintRuntime(ctx.db);
     return runIdempotentCommand(
       ctx.db,
-      { commandId: input.commandId, module: "impresion" },
+      commandContext(ctx, input, "impresion", "print_jobs", input.id),
       () => {
         const service = runtime.serviceFor({
           id: ctx.actor.id,

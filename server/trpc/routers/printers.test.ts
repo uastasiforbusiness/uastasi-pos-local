@@ -93,14 +93,40 @@ describe("tRPC impresoras/rutas/cola (F1-06)", () => {
 
     const replay = await caller.printers.create({
       commandId: "cmd-create",
-      id: "imp-other",
-      name: "Duplicada",
+      id: "imp-kitchen",
+      name: "Cocina 80",
       ipAddress: "127.0.0.1",
+      port: 9100,
       station: "kitchen",
+      paperWidthMm: 80,
       codepage: "PC858",
+      supportsDleEot: false,
     });
     expect(replay.id).toBe("imp-kitchen");
     expect(await caller.printers.list()).toHaveLength(1);
+
+    await expect(
+      caller.printers.create({
+        commandId: "cmd-create",
+        id: "imp-other",
+        name: "Duplicada",
+        ipAddress: "127.0.0.1",
+        station: "kitchen",
+        codepage: "PC858",
+      }),
+    ).rejects.toMatchObject({
+      code: "CONFLICT",
+      cause: { code: "CONFLICT" },
+    });
+    expect(await caller.printers.list()).toHaveLength(1);
+    const conflictAudit = client.connection
+      .prepare(
+        "SELECT detail, reason FROM audit_log WHERE action = 'idempotency_conflict' AND command_id = 'cmd-create'",
+      )
+      .all() as Array<{ detail: string; reason: string }>;
+    expect(conflictAudit).toHaveLength(1);
+    expect(conflictAudit[0]?.reason).toBe("COMMAND_ID_REUSED_WITH_DIFFERENT_PAYLOAD");
+    expect(conflictAudit[0]?.detail).not.toContain("Duplicada");
 
     const updated = await caller.printers.update({
       commandId: "cmd-update",

@@ -3,9 +3,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type PosDbClient } from "../db/client";
+import { createAuditService } from "../modules/auditoria/service";
 import {
   ensureProcessedCommandsSchema,
   findProcessedCommand,
+  IdempotencyConflictError,
   runIdempotentCommand,
   runIdempotentInTransaction,
 } from "./idempotency";
@@ -18,6 +20,7 @@ function createClient(): PosDbClient {
   directories.push(directory);
   const client = openDatabase(join(directory, "pos.db"));
   ensureProcessedCommandsSchema(client.connection);
+  createAuditService(client.connection, { actorId: "test", actorName: "Test" });
   client.connection.exec("CREATE TABLE effects (id TEXT PRIMARY KEY)");
   clients.push(client);
   return client;
@@ -105,6 +108,113 @@ describe("idempotencia de comandos (F0-05, RT-05, RN-DAT-04)", () => {
     );
     expect(retry).toEqual({ result: "ok", replayed: false });
     expect(effectCount(client)).toBe(1);
+  });
+
+  it("replay con el mismo commandId y el mismo payload devuelve el resultado sin reejecutar", () => {
+    const client = createClient();
+    let executions = 0;
+    const command = {
+      commandId: "cmd-payload-same",
+      module: "ventas",
+      payload: { orderId: "ord-1", items: [{ productId: "p1", qty: 2 }] },
+      actorId: "emp-1",
+      actorName: "Cajera",
+    };
+    const execute = () => {
+      executions += 1;
+      client.withTransaction(tx => {
+        tx.connection.prepare("INSERT INTO effects (id) VALUES (?)").run(`e-${executions}`);
+      });
+      return { totalCents: 5000 };
+    };
+
+    const first = runIdempotentCommand(client, command, () => execute());
+    // Mismo payload con las llaves en otro orden debe considerarse idéntico.
+    const replay = runIdempotentCommand(
+      client,
+      {
+        ...command,
+        payload: { items: [{ qty: 2, productId: "p1" }], orderId: "ord-1" },
+      },
+      () => {
+        executions += 1;
+        return { totalCents: 0 };
+      },
+    );
+
+    expect(first).toEqual({ result: { totalCents: 5000 }, replayed: false });
+    expect(replay).toEqual({ result: { totalCents: 5000 }, replayed: true });
+    expect(executions).toBe(1);
+    expect(effectCount(client)).toBe(1);
+    const conflicts = client.connection
+      .prepare("SELECT COUNT(*) AS count FROM audit_log WHERE action = 'idempotency_conflict'")
+      .get() as { count: number };
+    expect(Number(conflicts.count)).toBe(0);
+  });
+
+  it("rechaza con CONFLICT y audita un commandId reutilizado con payload distinto", () => {
+    const client = createClient();
+    let executions = 0;
+    const first = runIdempotentCommand(
+      client,
+      {
+        commandId: "cmd-payload-diff",
+        module: "ventas",
+        payload: { orderId: "ord-1", totalCents: 5000 },
+        actorId: "emp-1",
+        actorName: "Cajera",
+      },
+      tx => {
+        executions += 1;
+        tx.connection.prepare("INSERT INTO effects (id) VALUES (?)").run("original");
+        return { saleId: "sale-1" };
+      },
+    );
+    expect(first.replayed).toBe(false);
+
+    let caught: unknown;
+    try {
+      runIdempotentCommand(
+        client,
+        {
+          commandId: "cmd-payload-diff",
+          module: "ventas",
+          payload: { orderId: "ord-1", totalCents: 9000 },
+          actorId: "emp-1",
+          actorName: "Cajera",
+        },
+        tx => {
+          executions += 1;
+          tx.connection.prepare("INSERT INTO effects (id) VALUES (?)").run("duplicado");
+          return { saleId: "sale-2" };
+        },
+      );
+    } catch (error) {
+      caught = error;
+    }
+
+    expect(caught).toBeInstanceOf(IdempotencyConflictError);
+    expect(caught).toMatchObject({ code: "CONFLICT" });
+    expect((caught as Error).message).toContain("payload distinto");
+    expect(executions).toBe(1);
+    expect(effectCount(client)).toBe(1);
+    expect(findProcessedCommand(client.connection, "cmd-payload-diff")).toBeTruthy();
+    const audit = client.connection
+      .prepare(
+        "SELECT module, actor_id, actor_name, action, detail, reason, command_id FROM audit_log WHERE action = 'idempotency_conflict'",
+      )
+      .all() as Array<Record<string, unknown>>;
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({
+      module: "ventas",
+      actor_id: "emp-1",
+      actor_name: "Cajera",
+      reason: "COMMAND_ID_REUSED_WITH_DIFFERENT_PAYLOAD",
+      command_id: "cmd-payload-diff",
+    });
+    expect(String(audit[0]?.detail)).toContain("hash_previo=");
+    expect(String(audit[0]?.detail)).toContain("hash_recibido=");
+    expect(String(audit[0]?.detail)).not.toContain("9000");
   });
 
   it("funciona dentro de una transacción abierta por el llamador", () => {

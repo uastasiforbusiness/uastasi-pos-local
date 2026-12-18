@@ -2,10 +2,14 @@ import { io } from "socket.io-client";
 
 export type SocketResult<T> = { ok: boolean; data?: T; error?: string; code?: string };
 
-const deviceId =
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `station-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+function randomId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `cmd-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+const deviceId = randomId();
 
 // Sin conexión automática: Socket.io exige token de sesión en el handshake.
 export const posSocket = io({
@@ -39,9 +43,26 @@ export async function loginWithPin<T>(pin: string): Promise<T> {
   return payload.data as T;
 }
 
+/**
+ * Garantiza que el `commandId` se genere ANTES del primer intento del cliente
+ * (no en un reintento) y se preserve si el llamador ya lo envió. Así un replay
+ * del mismo comando reutiliza el id y el servidor responde idempotente; una
+ * reutilización con otro payload se rechaza con CONFLICT.
+ */
+function withCommandId(payload: unknown): unknown {
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    return { commandId: randomId() };
+  }
+  const record = payload as Record<string, unknown>;
+  const current = record.commandId;
+  if (typeof current === "string" && current.trim().length > 0) return payload;
+  return { ...record, commandId: randomId() };
+}
+
 export function requestPos<T>(event: string, payload: unknown = {}): Promise<T> {
+  const requestPayload = withCommandId(payload);
   return new Promise((resolve, reject) => {
-    posSocket.emit(event, payload, (result: SocketResult<T>) => {
+    posSocket.emit(event, requestPayload, (result: SocketResult<T>) => {
       if (result.ok) resolve(result.data as T);
       else reject(new Error(result.error || "No fue posible completar la operación."));
     });
