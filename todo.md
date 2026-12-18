@@ -8,18 +8,18 @@
 - [ ] **F0-02** Validar driver SQLite y empaquetado Windows (D-04) — `node scripts/check-sqlite.mjs` + `pnpm desktop:pack:win` — pendiente de `pnpm desktop:pack:win` en Windows y del registro de la decisión en `docs/estado-actual-codigo.md` §3.2 / `docs/reglas.md` §13
 - [x] **F0-03** Esqueleto `server/modules/` y `shared/{types,money,settings,feature-flags}.ts` + test de fronteras — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 12 archivos / 165 pruebas verdes (incluye 79 de `shared/` y 5 de `server/architecture.test.ts`); 15 módulos con `{service,repo,events,schema}.ts`; `shared/types.ts` con tipos canónicos
 - [x] **F0-04** Drizzle SQLite + cliente de base y transacciones (`BEGIN IMMEDIATE`, WAL, `synchronous=FULL`) — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 13 archivos / 171 pruebas verdes; `server/db/client.ts` configura WAL/FULL/foreign_keys/busy_timeout, `withTransaction` con `BEGIN IMMEDIATE`/`COMMIT`/`ROLLBACK` y Drizzle sqlite-proxy; `store.ts` usa el cliente compartido; `drizzle.config.ts` y `drizzle/schema.ts` pasan a SQLite sin `DATABASE_URL`; se eliminaron los artefactos MySQL de `drizzle/` (no se ejecutó `pnpm db:push` en el repo)
-- [ ] **F0-05** Middlewares guard, auditoría con redacción de secretos e idempotencia (`processed_commands`)
-- [ ] **F0-06** Tiempo real: snapshot filtrado por rol y broadcast calculado una vez
-- [ ] **F0-07** Configuración base: `settings`, `business_profile`, `feature_flags` + defaults por perfil
-- [ ] **F0-08** Shell de UI `Settings/` con 15 secciones (solo admin) — parcial: existe `client/src/pages/Settings/` con 15 secciones, pero aún no está montado en la app ni con ruta protegida solo para admin (requiere cableado en `Home.tsx`/`App.tsx` y prueba)
-- [ ] **F0-09** Cierre de F0: suite completa verde y `todo.md` actualizado
+- [x] **F0-05** Middlewares guard, auditoría con redacción de secretos e idempotencia (`processed_commands`) ✅ 17 dic 2026: `tsc` verde; suite completa 17 archivos / 204 pruebas verdes
+- [x] **F0-06** Tiempo real: snapshot filtrado por rol y broadcast calculado una vez ✅ 17 dic 2026: `tsc` verde; suite completa 17 archivos / 204 pruebas verdes
+- [x] **F0-07** Configuración base: `settings`, `business_profile`, `feature_flags` + defaults por perfil ✅ 17 dic 2026: `tsc` verde; suite completa 17 archivos / 204 pruebas verdes
+- [x] **F0-08** Shell de UI `Settings/` con 15 secciones (solo admin) ✅ 17 dic 2026: `SettingsPage` montado en `Home.tsx` solo para admin; `tsc` y `vite build` verdes
+- [x] **F0-09** Cierre de F0: suite completa verde y `todo.md` actualizado ✅ 17 dic 2026: `tsc --noEmit` verde, `vitest run` 17 archivos / 204 pruebas verdes, `vite build` verde, `node --check desktop/main.cjs` OK, `node scripts/check-sqlite.mjs` OK
 
 ## F1 — Impresión ESC/POS
 
-- [ ] **F1-01** Esquema y repositorio de impresión (`printers`, `printer_routes`, `print_jobs`) y resolución de ruteo
-- [ ] **F1-02** Encoder ESC/POS, codepages (`PC858`/`CP850`/`WPC1252`) y comandos + tests de bytes
-- [ ] **F1-03** Worker serializado por IP, backoff 5/15/60/300 s, `dead_letter` y fallback de un nivel
-- [ ] **F1-04** Plantillas: comanda delta, anulación, expo, venta, delivery/pickup y test print + golden tests
+- [ ] **F1-01** Esquema y repositorio de impresión (`printers`, `printer_routes`, `print_jobs`) y resolución de ruteo — parcial: `print_jobs` (DDL, repo y llave compuesta) ya vive en `server/modules/impresion/` (7 pruebas); faltan `printers` y `printer_routes` en `configuracion` y la resolución de ruteo completa
+- [ ] **F1-02** Encoder ESC/POS, codepages (`PC858`/`CP850`/`WPC1252`) y comandos + tests de bytes — cubierto por `server/modules/impresion/escpos/` (`commands.ts`, `codepage.ts`, `encoder.ts`) con 11 pruebas de bytes; falta validación final del ticket
+- [ ] **F1-03** Worker serializado por IP, backoff 5/15/60/300 s, `dead_letter` y fallback de un nivel — cubierto en gran parte por `server/modules/impresion/worker.ts` + `health.ts` (6 + 9 pruebas); falta el fallback de un nivel con banner `⚠ FALLBACK` verificado end-to-end
+- [ ] **F1-04** Plantillas: comanda delta, anulación, expo, venta, delivery/pickup y test print + golden tests — cubierto por `server/modules/impresion/templates/` (6 plantillas + `common.ts`/`format.ts`/`index.ts`) con 15 golden tests
 - [ ] **F1-05** Integración transaccional en Comandas/Ventas/Caja (jobs + pulso de cajón) y eventos
 - [ ] **F1-06** tRPC de impresoras/rutas/cola + UI Settings sección 7 + test print y reimpresión auditada
 - [ ] **F1-07** Aceptación F1: P-06, P-18, P-25 + runbook de impresión
