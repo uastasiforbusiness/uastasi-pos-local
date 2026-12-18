@@ -1,6 +1,6 @@
 # AGENTS.md — Guía maestra para agentes de IA
 
-Este archivo lo leen `freebuff`, `opencode` y `omp` antes de tocar el repo. Es corto a propósito: el detalle vive en `docs/`. Si algo aquí contradice `docs/reglas.md` v1.2, gana `docs/reglas.md`.
+Este archivo lo leen `freebuff`, `opencode` y `omp` antes de tocar el repo. Es corto a propósito: el detalle vive en `docs/`. Si algo aquí contradice `docs/reglas.md` v1.3, gana `docs/reglas.md`.
 
 ## 1. Qué es este proyecto
 
@@ -70,7 +70,7 @@ Si `node_modules` no existe: `pnpm install --frozen-lockfile`. No agregues depen
 
 | Si la tarea es… | Lee primero |
 |---|---|
-| Entender reglas, fronteras, permisos, eventos, roadmap | `docs/reglas.md` v1.2 (§0.1 valores canónicos, §4 fronteras, §5 datos, §8 eventos) |
+| Entender reglas, fronteras, permisos, eventos, roadmap | `docs/reglas.md` v1.3 (§0.1 valores canónicos, §4 fronteras, §5 datos, §8 eventos) |
 | Panel de administración / Settings / 15 secciones / tRPC admin | `docs/modulo-configuracion.md` v1.1 |
 | Impresión ESC/POS, cola, worker, plantillas, cajón, DLE EOT | `docs/modulo-impresion.md` |
 | Tablas v2, DDL, migración v1→v2, contratos Socket.io/tRPC | `docs/esquema-v2.md` |
@@ -85,7 +85,7 @@ Si `node_modules` no existe: `pnpm install --frozen-lockfile`. No agregues depen
 
 No leas todo `docs/` en cada tarea. Lee el documento dueño del tema y el ticket.
 
-**Estado de `docs/`:** normativos = `reglas.md` (v1.2), `esquema-v2.md`, `modulo-configuracion.md` (v1.1), `modulo-impresion.md`, `plan-implementacion-ia.md`; puente operativo = `architecture-local.md`. El resto (`plan-accion-2026.md`, `plan-correcciones-ocr.md`, `plan-profesionalizacion.md`, `piloto-mexico.md`, `oferta-inicial-mexico.md`, `research-*.md`) es **histórico / no normativo**: puede contradecir decisiones vigentes y no se usa para implementar.
+**Estado de `docs/`:** normativos = `reglas.md` (v1.3), `esquema-v2.md`, `modulo-configuracion.md` (v1.1), `modulo-impresion.md`, `plan-implementacion-ia.md`; puente operativo = `architecture-local.md`. El resto (`plan-accion-2026.md`, `plan-correcciones-ocr.md`, `plan-profesionalizacion.md`, `piloto-mexico.md`, `oferta-inicial-mexico.md`, `research-*.md`) es **histórico / no normativo**: puede contradecir decisiones vigentes y no se usa para implementar.
 
 ## 5. Flujo obligatorio por tarea
 
@@ -110,7 +110,7 @@ Un ticket se considera terminado solo si:
 
 ## 7. Convenciones de documentación y cambios
 
-- `docs/reglas.md` es normativo y versionado (v1.2). Todo cambio de regla se anota en §16 Control de cambios.
+- `docs/reglas.md` es normativo y versionado (v1.3). Todo cambio de regla se anota en §16 Control de cambios.
 - `docs/modulo-configuracion.md` (v1.1) y `docs/modulo-impresion.md` (v1.0) detallan módulos; no contradicen `reglas.md`.
 - `docs/esquema-v2.md` es la única fuente del DDL y de los contratos Socket.io/tRPC. Si cambias una tabla o evento, actualiza ese archivo y `docs/reglas.md` §8.
 - `docs/estado-actual-codigo.md` describe el código real; actualízalo cuando el repo cambie de forma relevante.

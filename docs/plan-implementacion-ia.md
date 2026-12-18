@@ -6,7 +6,7 @@
 | **Documento** | `docs/plan-implementacion-ia.md` |
 | **Versión** | 1.0 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Fuentes normativas** | `docs/reglas.md` v1.2 · `docs/modulo-configuracion.md` v1.1 · `docs/modulo-impresion.md` · `docs/esquema-v2.md` |
+| **Fuentes normativas** | `docs/reglas.md` v1.3 · `docs/modulo-configuracion.md` v1.1 · `docs/modulo-impresion.md` · `docs/esquema-v2.md` |
 | **Estado real de partida** | `docs/estado-actual-codigo.md` |
 
 ---

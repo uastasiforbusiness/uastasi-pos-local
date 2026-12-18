@@ -4,8 +4,8 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.2 — Final |
-| **Fecha** | 18 de diciembre de 2026 |
+| **Versión** | 1.3 — Final |
+| **Fecha** | 17 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
 | **Estado** | Aprobado para implementación |
@@ -576,7 +576,7 @@ Todo evento lleva `eventId`, `commandId`, `deviceId`, `actor`, `timestamp` y nú
 | `auth:expired` | Server | Estación afectada / todas | `reason` (`idle` / `logout` / `backup_restore`) |
 | `state:snapshot` | Server (bajo demanda) | Estación reconectada | estado filtrado por rol |
 
-El cliente solicita el snapshot con `state:request` (sin payload) tras `auth:pin`/`auth:resume` o reconexión; el server responde `state:snapshot` solo a ese socket.
+Todo socket **DEBE** presentar un token de sesión válido en el handshake (`auth.token` o `Authorization: Bearer`); sin token o con token inválido se rechaza la conexión con `AUTH_FAILED` y se audita. El login por PIN se realiza por `POST /api/auth/login` (JSON `{ pin }`) y devuelve `{ token, employee }`; el evento Socket.io `auth:pin` se retira. Tras conectar, el cliente puede solicitar el snapshot con `state:request` (sin payload); el server responde `state:snapshot` solo a ese socket. Cada evento de Socket.io valida el rol mínimo de §7 en el servidor y audita los intentos denegados (`permission_denied`).
 
 **Asignación de `seq`:** `event_outbox.seq` es un entero monotónico global que se toma de `sequences(name='event')` dentro de la misma transacción del evento. Para KDS, `kds:ack { screenId, lastSeq }` persiste el watermark en `kds_acks(screen_id, last_seq)`; reconectar entrega snapshot + eventos con `seq > last_seq`. El cliente nunca guarda el watermark (`RT-01`).
 
@@ -637,7 +637,7 @@ Las pruebas `P-15..P-30` del Módulo de Configuración se detallan en `docs/modu
 
 ### 11.1 Identidad y acceso
 
-PIN scrypt + sal por empleado, rate limit por socket/IP, permisos server-side, activación sin PINes predeterminados, override manager para operaciones sensibles.
+PIN scrypt + sal por empleado, rate limit de login por dispositivo/IP, permisos server-side, activación sin PINes predeterminados, override manager para operaciones sensibles.
 
 ### 11.2 Sesiones
 
@@ -650,6 +650,9 @@ El núcleo **no procesa ni almacena datos de tarjeta**; solo registra el método
 ### 11.4 Endurecimiento Electron y red
 
 Checklist §6.15; router dedicado sin internet; IPs fijas por reserva DHCP; firewall del server permite el puerto solo en red privada; UPS; assets 100 % locales (cero CDNs).
+
+- **Socket.io:** CORS con lista blanca (`POS_ALLOWED_ORIGINS`; por defecto `http://localhost:*` y `http://127.0.0.1:*`, más las IPs locales y el host configurado del servidor). El origen comodín es error de arranque en producción. Token de sesión obligatorio en el handshake.
+- **HTTP:** cuerpo JSON y urlencoded limitado a 1 MB (`413` si se excede). Los headers `x-actor-*` / `x-pos-actor` se ignoran en tRPC, Express y Socket.io.
 
 ---
 
@@ -718,7 +721,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.0 | 18 dic 2026 | Documento inicial: principios, stack, datos, 15 módulos, permisos, eventos, parámetros, pruebas, seguridad, roadmap |
 | 1.1 | 18 dic 2026 | Incorporada §4 (responsabilidades, propiedad de datos, fronteras, enforcement, violaciones del repo); reglas RT-11..RT-20; corregida duplicación en pruebas de aceptación; añadidas P-12/P-13, §13 de decisiones abiertas y control de cambios |
 | 1.2 | 18 dic 2026 | Alineación oficial con `docs/modulo-configuracion.md` v1.1: fronteras tRPC/Socket.io y delegación de Configuración vía `service.ts`; `processed_commands` e idempotencia compuesta en `print_jobs`; cola serializada por IP y codepage ESC/POS; flags combinables + `trackStock`; `RN-AUD-06` (redacción de secretos); cierre de decisiones D-01..D-08; permisos estrictos en Delivery/Caja; añadidas §0.1 convenciones canónicas y §5.5 códigos de error; defaults de features normalizados; `pickup.enabled` añadido |
+| 1.3 | 17 dic 2026 | Endurecimiento de red (F2-15): Socket.io exige token de sesión en el handshake y valida rol mínimo por evento con auditoría de denegados; login por PIN pasa a `POST /api/auth/login` y se retira `auth:pin` de Socket.io; CORS en lista blanca con error de arranque ante origen comodín en producción; límite de cuerpo HTTP de 1 MB; headers de actor ignorados en todos los transportes |
 
 ---
 
-*Fin del documento v1.2. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.3. Toda modificación se versiona aquí antes de tocarse el código.*

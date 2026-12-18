@@ -1,11 +1,43 @@
 import { io } from "socket.io-client";
 
-export type SocketResult<T> = { ok: boolean; data?: T; error?: string };
+export type SocketResult<T> = { ok: boolean; data?: T; error?: string; code?: string };
 
+const deviceId =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `station-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+// Sin conexión automática: Socket.io exige token de sesión en el handshake.
 export const posSocket = io({
-  autoConnect: true,
+  autoConnect: false,
   transports: ["websocket", "polling"],
 });
+
+/** Conecta (o reconecta) el socket enviando el token de sesión en `auth`. */
+export function connectPosSocket(token: string): void {
+  posSocket.auth = { token };
+  if (!posSocket.connected) posSocket.connect();
+}
+
+/** Cierra el socket y limpia el token de `auth`. */
+export function disconnectPosSocket(): void {
+  posSocket.auth = {};
+  posSocket.disconnect();
+}
+
+/** Login por PIN vía HTTP; devuelve la sesión con el token para el handshake. */
+export async function loginWithPin<T>(pin: string): Promise<T> {
+  const response = await fetch("/api/auth/login", {
+    method: "POST",
+    headers: { "content-type": "application/json", "x-device-id": deviceId },
+    body: JSON.stringify({ pin }),
+  });
+  const payload = (await response.json().catch(() => null)) as SocketResult<T> | null;
+  if (!response.ok || !payload?.ok) {
+    throw new Error(payload?.error || "No se pudo iniciar sesión.");
+  }
+  return payload.data as T;
+}
 
 export function requestPos<T>(event: string, payload: unknown = {}): Promise<T> {
   return new Promise((resolve, reject) => {

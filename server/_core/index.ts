@@ -9,6 +9,13 @@ import { createSessionContext, type SessionActorResolver } from "./trpc";
 import { serveStatic } from "./static";
 import { LocalPosStore } from "../pos/store";
 import { registerPosSocket } from "../pos/socketServer";
+import { createPinLoginHandler } from "../pos/authHttp";
+import {
+  assertSocketCorsConfig,
+  buildSocketCorsOptions,
+  resolveSocketAllowedOrigins,
+} from "../pos/socketSecurity";
+import { registerBodyParsers } from "./bodyLimits";
 import { getPrintRuntime } from "../trpc/printRuntime";
 
 function isPortAvailable(port: number): Promise<boolean> {
@@ -54,11 +61,23 @@ export async function startServer() {
   posStore.initialize();
   // Worker ESC/POS de fondo sobre la misma conexión SQLite y bus de eventos que el POS.
   getPrintRuntime(posStore.getDatabaseClient(), { events: posStore.getPrintEvents() });
-  const io = new SocketIOServer(server, { cors: { origin: true, methods: ["GET", "POST"] } });
-  registerPosSocket(io, posStore);
-  // Configure body parser with larger size limit for file uploads
-  app.use(express.json({ limit: "50mb" }));
-  app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  const nodeEnv = process.env.NODE_ENV ?? "development";
+  const allowedOrigins = resolveSocketAllowedOrigins({
+    nodeEnv,
+    extraOrigins: [
+      posStore.publicState().settings.lanAddress,
+      process.env.POS_SERVER_HOST,
+      process.env.POS_SERVER_ORIGIN,
+    ],
+  });
+  const socketCors = buildSocketCorsOptions(allowedOrigins);
+  // Guard de arranque: en producción nunca se acepta un origen comodín.
+  assertSocketCorsConfig(socketCors, nodeEnv);
+  const io = new SocketIOServer(server, { cors: socketCors });
+  registerPosSocket(io, posStore, { allowedOrigins, nodeEnv });
+  // Límite acotado de cuerpo HTTP (1 MB) y login por PIN vía HTTP para obtener el token de Socket.io.
+  registerBodyParsers(app);
+  app.post("/api/auth/login", createPinLoginHandler(posStore));
   // Resolutor de sesión: `getEmployeeFromToken` del store es la única fuente de identidad tRPC.
   const resolveSessionActor: SessionActorResolver = token => {
     try {

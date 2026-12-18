@@ -1,4 +1,4 @@
-import { requestPos, posSocket } from "@/lib/posSocket";
+import { connectPosSocket, disconnectPosSocket, loginWithPin, requestPos, posSocket } from "@/lib/posSocket";
 import SettingsPage from "./Settings";
 import { createStubSettingsAdapters } from "./Settings/adapters";
 import {
@@ -135,28 +135,48 @@ export default function Home() {
 
   useEffect(() => {
     const onState = (next: PosState) => setState(next);
-    const stored = sessionStorage.getItem("uastasi-local-session");
-    const resumeStoredSession = (selectView = false) => {
-      if (!stored) return;
+    const readStoredToken = () => {
       try {
-        requestPos<Session>("auth:resume", { token: (JSON.parse(stored) as Session).token }).then(active => {
-          setSession(active);
-          if (selectView) setView(defaultViewByRole[active.employee.role]);
-        }).catch(() => sessionStorage.removeItem("uastasi-local-session"));
-      } catch { sessionStorage.removeItem("uastasi-local-session"); }
+        const raw = sessionStorage.getItem("uastasi-local-session");
+        if (!raw) return null;
+        const parsed = JSON.parse(raw) as Partial<Session>;
+        return typeof parsed.token === "string" && parsed.token ? parsed.token : null;
+      } catch { sessionStorage.removeItem("uastasi-local-session"); return null; }
     };
-    // Al reconectarse el servidor (caída, reinicio), la estación recupera su sesión sola
-    // en lugar de quedar con la interfaz viva pero sin sesión operativa.
+    const clearLocalSession = (message?: string) => {
+      sessionStorage.removeItem("uastasi-local-session");
+      disconnectPosSocket();
+      setSession(null); setCart([]); setView("pos");
+      if (message) notify(message);
+    };
+    const resumeStoredSession = (selectView = false) => {
+      const token = readStoredToken();
+      if (!token) return;
+      requestPos<Session>("auth:resume", { token }).then(active => {
+        setSession(active);
+        if (selectView) setView(defaultViewByRole[active.employee.role]);
+      }).catch(() => clearLocalSession());
+    };
+    // Al reconectarse el servidor (caída, reinicio), socket.io reenvía `auth` y la estación
+    // recupera su sesión sola; si el token ya no vale, vuelve a la pantalla de PIN.
     const onConnect = () => { setConnected(true); resumeStoredSession(); };
     const onDisconnect = () => setConnected(false);
-    const onSessionExpired = () => { sessionStorage.removeItem("uastasi-local-session"); setSession(null); setCart([]); setView("pos"); notify("El servidor restauró un respaldo. Ingresa tu PIN nuevamente."); };
+    const onConnectError = (error: Error) => {
+      setConnected(false);
+      if (error.message.includes("AUTH_FAILED") || error.message.includes("ORIGIN_NOT_ALLOWED")) {
+        clearLocalSession("La sesión expiró. Ingresa tu PIN nuevamente.");
+      }
+    };
+    const onSessionExpired = () => clearLocalSession("El servidor restauró un respaldo. Ingresa tu PIN nuevamente.");
     posSocket.on("pos:state", onState);
     posSocket.on("connect", onConnect);
     posSocket.on("disconnect", onDisconnect);
+    posSocket.on("connect_error", onConnectError);
     posSocket.on("auth:expired", onSessionExpired);
-    resumeStoredSession(true);
+    const initialToken = readStoredToken();
+    if (initialToken) connectPosSocket(initialToken);
     return () => {
-      posSocket.off("pos:state", onState); posSocket.off("connect", onConnect); posSocket.off("disconnect", onDisconnect); posSocket.off("auth:expired", onSessionExpired);
+      posSocket.off("pos:state", onState); posSocket.off("connect", onConnect); posSocket.off("disconnect", onDisconnect); posSocket.off("connect_error", onConnectError); posSocket.off("auth:expired", onSessionExpired);
     };
   }, []);
 
@@ -171,8 +191,9 @@ export default function Home() {
     event?.preventDefault();
     setLoginError("");
     try {
-      const active = await requestPos<Session>("auth:pin", { pin });
+      const active = await loginWithPin<Session>(pin);
       sessionStorage.setItem("uastasi-local-session", JSON.stringify(active));
+      connectPosSocket(active.token);
       setSession(active); setPin("");
       setView(state?.settings.setupCompleted ? defaultViewByRole[active.employee.role] : "setup");
       notify(`Turno iniciado para ${active.employee.name}.`);
@@ -181,6 +202,7 @@ export default function Home() {
 
   async function logout() {
     try { await requestPos("auth:logout"); } catch { /* La interfaz siempre debe poder salir de una sesión local. */ }
+    disconnectPosSocket();
     sessionStorage.removeItem("uastasi-local-session"); setSession(null); setCart([]); setMenuOpen(false); setView("pos");
   }
 
