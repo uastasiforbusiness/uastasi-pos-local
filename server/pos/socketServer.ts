@@ -1,6 +1,7 @@
 import type { Server, Socket } from "socket.io";
 import type { LocalSession } from "./store";
 import { LocalPosStore } from "./store";
+import { projectStateForRole } from "./roleSnapshot";
 
 type Ack = (result: { ok: boolean; data?: unknown; error?: string }) => void;
 type PinAttempt = { count: number; firstAttemptAt: number; blockedUntil: number };
@@ -53,8 +54,19 @@ function recordFailedPin(socket: Socket, pinAttempts: Map<string, PinAttempt>, i
 
 function broadcastState(io: Server, store: LocalPosStore) {
   store.setConnectedStations(io.sockets.sockets.size);
+  // Un solo snapshot por broadcast; cada rol se proyecta una vez y se reutiliza entre estaciones.
+  const state = store.publicState();
+  const snapshots = new Map<string, Record<string, any>>();
   for (const station of Array.from(io.sockets.sockets.values())) {
-    if (station.data.posSession) station.emit("pos:state", store.publicState());
+    const session = station.data.posSession as LocalSession | null;
+    if (!session) continue;
+    const cacheKey = session.employee.role === "courier" ? `courier:${session.employee.id}` : session.employee.role;
+    let snapshot = snapshots.get(cacheKey);
+    if (!snapshot) {
+      snapshot = projectStateForRole(state, session.employee.role, session.employee.id);
+      snapshots.set(cacheKey, snapshot);
+    }
+    station.emit("pos:state", snapshot);
   }
 }
 
@@ -106,11 +118,20 @@ export function registerPosSocket(io: Server, store: LocalPosStore) {
       try {
         const session = store.resume(String(payload?.token || ""));
         socket.data.posSession = session;
-        socket.emit("pos:state", store.publicState());
+        socket.emit("pos:state", projectStateForRole(store.publicState(), session.employee.role, session.employee.id));
         ack({ ok: true, data: session });
       } catch (error) {
         ack({ ok: false, error: error instanceof Error ? error.message : "La sesión local no pudo restaurarse." });
       }
+    });
+
+    socket.on("state:request", (...args: unknown[]) => {
+      const last = args[args.length - 1];
+      const ack: Ack = typeof last === "function" ? last as Ack : () => undefined;
+      const session = getSession();
+      if (!session) { ack({ ok: false, error: "Inicia sesión con tu PIN para continuar." }); return; }
+      socket.emit("state:snapshot", projectStateForRole(store.publicState(), session.employee.role, session.employee.id));
+      ack({ ok: true });
     });
 
     socket.on("auth:logout", (_payload: unknown, ack: Ack = () => undefined) => {

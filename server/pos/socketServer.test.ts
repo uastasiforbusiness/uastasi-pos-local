@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Server as SocketServer } from "socket.io";
 import { io as createClient, type Socket } from "socket.io-client";
 import { registerPosSocket } from "./socketServer";
@@ -197,5 +197,91 @@ describe("Socket.io POS local", () => {
     await expired;
 
     await expect(emit(admin, "cash:open", { openingFloat: 0 })).rejects.toThrow("Inicia sesión");
+  });
+
+  it("filtra el snapshot de cocina: sin ventas, caja ni auditoría", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-role-snapshot-"));
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    bootstrapStore(store);
+    const server = createServer();
+    const io = new SocketServer(server, { transports: ["websocket"] });
+    registerPosSocket(io, store);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const url = `http://127.0.0.1:${port}`;
+    const cashier = createClient(url, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => { cashier.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+    await connected(cashier);
+    await emit(cashier, "auth:pin", { pin: "2222" });
+    const table = store.publicState().tables[0]!;
+    const product = store.publicState().products.find(item => item.type === "sellable")!;
+    await emit(cashier, "order:create", { origin: "table", tableId: table.id, items: [{ productId: product.id, qty: 1 }] });
+    await emit(cashier, "table:checkout", { tableId: table.id, paymentMethod: "cash" });
+    expect(store.publicState().sales.length).toBeGreaterThan(0);
+
+    const kitchen = createClient(url, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => kitchen.disconnect());
+    await connected(kitchen);
+    const kitchenState = nextState(kitchen);
+    await emit(kitchen, "auth:pin", { pin: "4444" });
+    const snapshot = await kitchenState;
+
+    expect(snapshot.orders.length).toBeGreaterThan(0);
+    expect(snapshot.settings).toBeDefined();
+    for (const key of ["sales", "shifts", "cashMovements", "audit", "employees", "reports", "openShift", "attendance", "inventoryMovements", "deliveries"]) {
+      expect(snapshot).not.toHaveProperty(key);
+    }
+  });
+
+  it("no entrega snapshot a una estación sin PIN", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-anonymous-snapshot-"));
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    const server = createServer();
+    const io = new SocketServer(server, { transports: ["websocket"] });
+    registerPosSocket(io, store);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const anonymous = createClient(`http://127.0.0.1:${port}`, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => { anonymous.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+    await connected(anonymous);
+    let snapshotReceived = false;
+    anonymous.on("state:snapshot", () => { snapshotReceived = true; });
+
+    const { promise: responsePromise, resolve: resolveResponse } = Promise.withResolvers<SocketResponse<unknown>>();
+    anonymous.emit("state:request", {}, resolveResponse);
+    const response = await responsePromise;
+
+    expect(response.ok).toBe(false);
+    expect(snapshotReceived).toBe(false);
+  });
+
+  it("calcula el snapshot una sola vez por broadcast", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-broadcast-once-"));
+    const store = new LocalPosStore(join(directory, "pos.json"));
+    store.initialize();
+    bootstrapStore(store);
+    const server = createServer();
+    const io = new SocketServer(server, { transports: ["websocket"] });
+    registerPosSocket(io, store);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    const port = typeof address === "object" && address ? address.port : 0;
+    const url = `http://127.0.0.1:${port}`;
+    const cashier = createClient(url, { transports: ["websocket"], forceNew: true });
+    const kitchen = createClient(url, { transports: ["websocket"], forceNew: true });
+    cleanup.push(() => { cashier.disconnect(); kitchen.disconnect(); io.close(); server.close(); store.close(); rmSync(directory, { recursive: true, force: true }); });
+    await Promise.all([connected(cashier), connected(kitchen)]);
+    await emit(cashier, "auth:pin", { pin: "2222" });
+    await emit(kitchen, "auth:pin", { pin: "4444" });
+    const spy = vi.spyOn(store, "publicState");
+    // auth:logout responde su ack después del broadcast: la aserción no depende de un temporizador.
+    await emit(cashier, "auth:logout", {});
+
+    expect(spy).toHaveBeenCalledTimes(1);
+    spy.mockRestore();
   });
 });
