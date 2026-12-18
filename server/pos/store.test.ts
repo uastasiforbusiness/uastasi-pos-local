@@ -9,6 +9,8 @@ import { percentOfCents, sumCents } from "../../shared/money";
 import type { PosTransaction } from "../db/client";
 import { createPrinter, setPrinterRoute, setSetting } from "../modules/configuracion/service";
 import { PrintJobsRepo } from "../modules/impresion/repo";
+import { hashSessionToken } from "../modules/acceso/service";
+import { getOpenAttendance } from "../modules/personal/service";
 
 const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => { exec: (sql: string) => void; prepare: (sql: string) => { get: () => unknown; run: (...params: unknown[]) => unknown }; close: () => void };
@@ -1004,5 +1006,136 @@ describe("LocalPosStore", () => {
     const previews = jobs.map(job => jobPayload(job).textPreview);
     expect(previews.some(text => text.includes("** DELIVERY **") && text.includes("Juan Pérez"))).toBe(true);
     expect(previews.some(text => text.includes(sale.code) && text.includes("Delivery DEL-"))).toBe(true);
+  });
+});
+
+describe("Sesiones persistidas e idle en LocalPosStore (F3-01)", () => {
+  it("persiste sesiones activas en SQLite y sobreviven el reinicio del store", () => {
+    const directory = mkdtempSync(join(tmpdir(), "uastasi-store-restart-"));
+    tempDirectories.push(directory);
+    const dataPath = join(directory, "pos.json");
+    const first = new LocalPosStore(dataPath);
+    openedStores.push(first);
+    first.initialize();
+    const admin = first.authenticate("1234");
+    first.completeInitialSetup(admin.employee.id, {
+      businessName: "Reinicio",
+      profile: "restaurant",
+      taxRate: 0.16,
+      deliveryFee: 0,
+      adminPin: "1234",
+      staff: [
+        { name: "Caja", role: "cashier", pin: "2222" },
+        { name: "Cocina", role: "kitchen", pin: "4444" },
+      ],
+    });
+    const session = first.authenticate("1234");
+    first.close();
+
+    const second = new LocalPosStore(dataPath);
+    openedStores.push(second);
+    second.initialize();
+    const resumed = second.resume(session.token);
+    expect(resumed.token).toBe(session.token);
+    expect(resumed.employee.id).toBe(admin.employee.id);
+    expect(second.getEmployeeFromToken(session.token).id).toBe(admin.employee.id);
+
+    const db = second.getDatabaseClient().connection;
+    const row = db
+      .prepare("SELECT * FROM sessions WHERE token_hash = ?")
+      .get(hashSessionToken(session.token)) as Record<string, unknown>;
+    expect(row.revoked_at).toBeNull();
+    expect(row.token_hash).toBe(hashSessionToken(session.token));
+    expect(JSON.stringify(row)).not.toContain(session.token);
+  });
+
+  it("P-20: idle cierra sesión, el fichaje sigue abierto y reautenticar no duplica fichaje", () => {
+    const store = createStore();
+    const cashier = store.authenticate("2222");
+    const db = store.getDatabaseClient().connection;
+    db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(
+      new Date(Date.now() - 11 * 60_000).toISOString(),
+      hashSessionToken(cashier.token),
+    );
+
+    let caught: unknown;
+    try {
+      store.resume(cashier.token);
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toMatchObject({ code: "SESSION_EXPIRED", reason: "idle" });
+
+    const row = db
+      .prepare("SELECT revoked_at, revoked_reason FROM sessions WHERE token_hash = ?")
+      .get(hashSessionToken(cashier.token)) as { revoked_at: string | null; revoked_reason: string | null };
+    expect(row.revoked_at).not.toBeNull();
+    expect(row.revoked_reason).toBe("idle");
+    const blobAttendance = () =>
+      store.publicState().attendance.filter(entry => entry.employeeId === cashier.employee.id);
+    expect(blobAttendance().some(entry => !entry.checkOut)).toBe(true);
+    expect(getOpenAttendance(db, cashier.employee.id)).not.toBeNull();
+
+    const reauthenticated = store.authenticate("2222");
+    expect(reauthenticated.token).not.toBe(cashier.token);
+    expect(blobAttendance()).toHaveLength(1);
+    expect(blobAttendance().some(entry => !entry.checkOut)).toBe(true);
+    const count = db
+      .prepare("SELECT COUNT(*) AS count FROM attendance WHERE employee_id = ?")
+      .get(cashier.employee.id) as { count: number };
+    expect(Number(count.count)).toBe(1);
+    expect(getOpenAttendance(db, cashier.employee.id)).not.toBeNull();
+  });
+
+  it("logout explícito en el store revoca la sesión y cierra el fichaje en blob y v2", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    const db = store.getDatabaseClient().connection;
+
+    store.logout(cashier.token);
+
+    const row = db
+      .prepare("SELECT revoked_at, revoked_reason FROM sessions WHERE token_hash = ?")
+      .get(hashSessionToken(cashier.token)) as { revoked_at: string | null; revoked_reason: string | null };
+    expect(row.revoked_at).not.toBeNull();
+    expect(row.revoked_reason).toBe("logout");
+    expect(() => store.resume(cashier.token)).toThrowError(/SESSION_EXPIRED/);
+    expect(getOpenAttendance(db, cashier.employee.id)).toBeNull();
+    const cashierBlob = store
+      .publicState()
+      .attendance.find(entry => entry.employeeId === cashier.employee.id);
+    expect(cashierBlob?.checkOut).toBeTruthy();
+    expect(store.resume(admin.token).employee.id).toBe(admin.employee.id);
+    expect(getOpenAttendance(db, admin.employee.id)).not.toBeNull();
+  });
+
+  it("cierre de turno revoca las sesiones del cajero titular y cierra su fichaje sin afectar al admin", () => {
+    const store = createStore();
+    const admin = store.authenticate("1234");
+    const cashier = store.authenticate("2222");
+    const db = store.getDatabaseClient().connection;
+
+    store.openShift(cashier.employee.id, 10);
+    store.closeShift(cashier.employee.id, 10);
+
+    const cashierRow = db
+      .prepare("SELECT revoked_at, revoked_reason FROM sessions WHERE token_hash = ?")
+      .get(hashSessionToken(cashier.token)) as { revoked_at: string | null; revoked_reason: string | null };
+    expect(cashierRow.revoked_at).not.toBeNull();
+    expect(cashierRow.revoked_reason).toBe("logout");
+    expect(() => store.resume(cashier.token)).toThrowError(/SESSION_EXPIRED/);
+    expect(getOpenAttendance(db, cashier.employee.id)).toBeNull();
+    const cashierBlob = store
+      .publicState()
+      .attendance.find(entry => entry.employeeId === cashier.employee.id);
+    expect(cashierBlob?.checkOut).toBeTruthy();
+
+    const adminRow = db
+      .prepare("SELECT revoked_at FROM sessions WHERE token_hash = ?")
+      .get(hashSessionToken(admin.token)) as { revoked_at: string | null };
+    expect(adminRow.revoked_at).toBeNull();
+    expect(store.resume(admin.token).employee.id).toBe(admin.employee.id);
+    expect(getOpenAttendance(db, admin.employee.id)).not.toBeNull();
   });
 });

@@ -368,7 +368,13 @@ export class LegacyV2Mapper {
     const insert = this.db.prepare(
       `INSERT INTO employees
          (id, name, role, pin_hash, active, rate_cents_per_hour, hire_date, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, 0, NULL, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         name = excluded.name,
+         role = excluded.role,
+         pin_hash = excluded.pin_hash,
+         active = excluded.active,
+         updated_at = excluded.updated_at`,
     );
     for (const employee of this.state.employees) {
       // `rate_cents_per_hour` se mantiene en 0 por decisión del coordinador; la tarifa
@@ -814,7 +820,7 @@ export class LegacyV2Mapper {
 
   private mapAttendance(): void {
     const insert = this.db.prepare(
-      `INSERT INTO attendance
+      `INSERT OR IGNORE INTO attendance
          (id, employee_id, employee_name, check_in, check_out, note, closed_by)
        VALUES (?, ?, ?, ?, ?, NULL, NULL)`,
     );

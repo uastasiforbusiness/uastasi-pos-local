@@ -20,7 +20,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   created_at      TEXT NOT NULL,
   last_seen_at    TEXT NOT NULL,
   expires_at      TEXT NOT NULL,
-  revoked_at      TEXT
+  revoked_at      TEXT,
+  revoked_reason  TEXT
 )`;
 
 export const SESSIONS_INDEXES = [
@@ -39,4 +40,5 @@ export type SessionRow = {
   last_seen_at: string;
   expires_at: string;
   revoked_at: string | null;
+  revoked_reason: string | null;
 };

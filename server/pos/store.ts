@@ -20,6 +20,14 @@ import {
   resolvePrinterRoute,
   resolveProfileFeatureFlags,
 } from "../modules/configuracion/service";
+import {
+  closeEmployeeSessionsAndAttendance,
+  createSessionForEmployee,
+  invalidateAllSessions,
+  logout as logoutSession,
+  resume as resumeSession,
+} from "../modules/acceso/service";
+import { mirrorLegacyEmployee } from "../modules/personal/service";
 import { PrintEvents, type PrintEvent } from "../modules/impresion/events";
 import { PrintJobsRepo } from "../modules/impresion/repo";
 import { createPrintService, createSqlitePrinterRegistry, type EnqueueJobInput, type PrintService } from "../modules/impresion/service";
@@ -678,7 +686,6 @@ function rolePermissions(role: Role) {
 
 export class LocalPosStore {
   private data: Data = seedData();
-  private sessions = new Map<string, string>();
   private readonly dataPath: string;
   private readonly legacyJsonPath: string;
   private client: PosDbClient | null = null;
@@ -839,37 +846,65 @@ export class LocalPosStore {
       employee.pinHash = hashPin(pin);
       this.audit(employee.name, "SEGURIDAD", "Migró el PIN local a hash con sal aleatoria.");
     }
-    const token = randomUUID();
-    this.sessions.set(token, employee.id);
+    // F3-01: la sesión se persiste en `sessions` (hash SHA-256, idle por rol) y
+    // el empleado legado se espeja en `employees` v2 para cumplir la FK.
+    const client = this.getDatabaseClient();
+    const createdAt = now();
+    const session = client.withTransaction(tx => {
+      const mirrored = mirrorLegacyEmployee(
+        tx,
+        { actorId: employee.id, actorName: employee.name, updatedAt: createdAt, deviceId: "caja", ip: null },
+        {
+          id: employee.id,
+          name: employee.name,
+          role: employee.role,
+          pinHash: employee.pinHash,
+          active: employee.active,
+          rateCentsPerHour: employee.hourlyRateCents,
+          updatedAt: createdAt,
+        },
+      );
+      return createSessionForEmployee(
+        tx,
+        { deviceId: "caja", ip: null, updatedAt: createdAt, commandId: randomUUID() },
+        mirrored,
+      );
+    });
     this.checkIn(employee);
     this.audit(employee.name, "ACCESO", "Inicio de sesión por PIN");
     this.persist();
     const { pinHash: _pinHash, ...publicEmployee } = employee;
-    return { token, employee: publicEmployee };
+    return { token: session.token, employee: publicEmployee };
   }
 
   resume(token: string): LocalSession {
-    const employeeId = this.sessions.get(token);
-    if (!employeeId) throw new Error("La sesión local ya no está disponible. Ingresa tu PIN nuevamente.");
-    const employee = this.employee(employeeId);
+    const client = this.getDatabaseClient();
+    const session = resumeSession(client.connection, { token, updatedAt: now() });
+    const employee = this.employee(session.employee.id);
     const { pinHash: _pinHash, ...publicEmployee } = employee;
-    return { token, employee: publicEmployee };
+    return { token: session.token, employee: publicEmployee };
   }
 
   logout(token: string) {
-    const employeeId = this.sessions.get(token);
-    if (!employeeId) return;
-    const employee = this.employee(employeeId);
-    this.checkOut(employeeId);
-    this.audit(employee.name, "ACCESO", "Cierre de sesión y cierre de turno");
-    this.sessions.delete(token);
+    const client = this.getDatabaseClient();
+    const result = client.withTransaction(tx =>
+      logoutSession(
+        tx,
+        { deviceId: "caja", ip: null, updatedAt: now(), commandId: randomUUID() },
+        { token },
+      ),
+    );
+    if (!result.loggedOut || !result.employeeId) return;
+    const employee = this.data.employees.find(item => item.id === result.employeeId);
+    if (employee) this.audit(employee.name, "ACCESO", "Cierre de sesión y cierre de turno");
+    this.checkOut(result.employeeId);
     this.persist();
   }
 
   getEmployeeFromToken(token: string) {
-    const employeeId = this.sessions.get(token);
-    if (!employeeId) throw new Error("Sesión local inválida.");
-    return this.employee(employeeId);
+    const client = this.getDatabaseClient();
+    const session = resumeSession(client.connection, { token, updatedAt: now() });
+    return this.employee(session.employee.id);
   }
 
   setConnectedStations(count: number) {
@@ -921,7 +956,15 @@ export class LocalPosStore {
     const saved = this.client!.connection.prepare("SELECT payload FROM pos_state WHERE id = 1").get() as { payload?: string } | undefined;
     if (!saved?.payload) throw new Error("El respaldo no contiene datos válidos.");
     this.data = normalizeStoreData(JSON.parse(saved.payload));
-    this.sessions.clear();
+    // F3-01: las sesiones restauradas del respaldo se invalidan (no se reabren
+    // tokens previos) sin tocar los fichajes abiertos.
+    this.client!.withTransaction(tx =>
+      invalidateAllSessions(
+        tx,
+        { actorId: actor.id, actorName: actor.name, updatedAt: now(), deviceId: "server", ip: null },
+        { reason: "backup_restore", message: "Respaldo restaurado." },
+      ),
+    );
     this.audit(actor.name, "RESTAURACIÓN", `Restauró el respaldo ${safeFileName}.`);
     this.persist();
     return this.publicState();
@@ -1342,6 +1385,17 @@ export class LocalPosStore {
     shift.closedAt = now();
     shift.countedCashCents = countedCents;
     shift.differenceCents = differenceCents;
+    // F3-01: cerrar turno revoca las sesiones del titular y cierra su fichaje
+    // (`RN-PER-02`); el admin que cierra un turno ajeno conserva su sesión.
+    const sessionOwnerId = ownerId || actor.id;
+    this.getDatabaseClient().withTransaction(tx =>
+      closeEmployeeSessionsAndAttendance(
+        tx,
+        { actorId: actor.id, actorName: actor.name, updatedAt: now(), deviceId: "caja", ip: null, commandId: randomUUID() },
+        { employeeId: sessionOwnerId, note: "Cierre de turno" },
+      ),
+    );
+    if (this.data.employees.some(item => item.id === sessionOwnerId)) this.checkOut(sessionOwnerId);
     this.audit(actor.name, "CAJA", `Cerró ${shift.code} con diferencia ${formatMoney(differenceCents)}.`);
     if (closesForeignShift) {
       this.audit(

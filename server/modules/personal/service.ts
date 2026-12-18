@@ -297,6 +297,53 @@ export function findActiveEmployeeByPin(db: SqliteDb, pin: string): Employee | n
   return null;
 }
 
+export type LegacyEmployeeMirrorInput = {
+  id: string;
+  name: string;
+  role: Role | string;
+  pinHash: string;
+  active?: boolean;
+  rateCentsPerHour?: number;
+  updatedAt?: string;
+};
+
+/**
+ * F3-01: espejo idempotente del empleado legado del `LocalPosStore` hacia la
+ * tabla v2 `employees`. Así las sesiones persistidas cumplen la FK
+ * `sessions.employee_id` y Personal sigue siendo el único escritor de
+ * `employees`. No re-hashea el PIN: recibe el hash ya calculado por el store.
+ */
+export function mirrorLegacyEmployee(
+  tx: PosTransaction,
+  context: PersonalMutationContext,
+  input: LegacyEmployeeMirrorInput,
+): Employee {
+  const repo = new PersonalRepo(tx.connection);
+  const id = input.id?.trim();
+  if (!id) throw new PersonalError("INVALID_INPUT", "El identificador del empleado es obligatorio.");
+  const pinHash = input.pinHash?.trim();
+  if (!pinHash) throw new PersonalError("INVALID_INPUT", "El hash del PIN es obligatorio.");
+  const existing = repo.getEmployee(id);
+  const updatedAt = input.updatedAt ?? nowOf(context);
+  const row: EmployeeRow = {
+    id,
+    name: requireName(input.name),
+    role: requireRole(input.role),
+    pin_hash: pinHash,
+    active: input.active === false ? 0 : 1,
+    rate_cents_per_hour: requireRateCents(
+      input.rateCentsPerHour,
+      existing?.rate_cents_per_hour ?? 0,
+    ),
+    hire_date: existing?.hire_date ?? null,
+    created_at: existing?.created_at ?? updatedAt,
+    updated_at: updatedAt,
+  };
+  if (existing) repo.upsertEmployee(row);
+  else repo.insertEmployee(row);
+  return toEmployee(row);
+}
+
 export function createEmployee(
   tx: PosTransaction,
   context: PersonalMutationContext,

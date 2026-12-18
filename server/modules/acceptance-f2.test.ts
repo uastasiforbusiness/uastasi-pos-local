@@ -291,7 +291,11 @@ describe("aceptación F2 (F2-11)", () => {
     const reopened = openDatabase(dbPath);
     clients.push(reopened);
 
-    const resumed = resume(reopened.connection, { token: session.token, updatedAt: T2 });
+    // F3-01: reanudar dentro del idle de 10 min del admin (el reinicio no pierde sesión).
+    const resumed = resume(reopened.connection, {
+      token: session.token,
+      updatedAt: "2026-12-18T10:05:00.000Z",
+    });
     expect(resumed.employee.id).toBe(employee.id);
     expect(resumed.employee.role).toBe("admin");
     expect(getOpenShift(reopened.connection)?.id).toBe(shift.id);

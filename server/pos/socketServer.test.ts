@@ -464,10 +464,11 @@ describe("Socket.io POS local — eventos incrementales por rol (F2-08)", () => 
     expect(Number.isInteger(shiftPayload.expectedCents)).toBe(true);
     expect(Number.isInteger(shiftPayload.differenceCents)).toBe(true);
 
-    // Barrera de orden: una comanda posterior visible a cocina garantiza que
-    // cualquier evento prohibido previo ya se habría entregado si correspondiera.
+    // F3-01: cerrar el turno revoca la sesión de caja; se abre una sesión nueva
+    // para la barrera de orden posterior.
+    const cashierAfterClose = await openSocket(url, store.authenticate("2222").token);
     const barrier = waitForEvent(kitchen, "order:created");
-    await emit(cashier, "order:create", {
+    await emit(cashierAfterClose, "order:create", {
       origin: "direct",
       items: [{ productId: product.id, qty: 1 }],
     });

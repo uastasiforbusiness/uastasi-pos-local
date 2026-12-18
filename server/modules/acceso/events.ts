@@ -19,6 +19,8 @@ export type AuthExpiredReason = "idle" | "logout" | "backup_restore";
 export type AuthExpiredPayload = {
   reason: AuthExpiredReason;
   message?: string;
+  /** Empleado afectado (el gateway lo usa para dirigir el aviso a sus sockets). */
+  employeeId?: string;
 };
 
 export type AccesoEvent = {

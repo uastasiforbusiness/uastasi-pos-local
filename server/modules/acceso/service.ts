@@ -10,8 +10,10 @@
  * (`RT-18`).
  *
  * F2-06 añade la autenticación por PIN y las sesiones persistidas en SQLite
- * (`sessions`, token hasheado). La expiración por inactividad y su job quedan
- * para F3-01 (`TODO(F3-01)`).
+ * (`sessions`, token hasheado). F3-01 añade el timeout por inactividad
+ * (`RN-SES-02`), el job de expiración (`expireIdleSessions`) y el cierre de
+ * sesiones al cerrar turno, sin cerrar fichajes al expirar por idle
+ * (`RN-SES-03`, `RN-PER-02`).
  */
 
 import { createHash, randomBytes } from "node:crypto";
@@ -106,6 +108,8 @@ export class AccessError extends Error {
   constructor(
     readonly code: AccessErrorCode,
     message: string,
+    /** Motivo canónico adicional (p. ej. `idle` en `SESSION_EXPIRED`). */
+    readonly reason?: string,
   ) {
     super(`${code}: ${message}`);
     this.name = "AccessError";
@@ -210,6 +214,29 @@ export type InvalidateSessionsInput = {
   message?: string;
 };
 
+export type ExpiredSession = {
+  employeeId: string;
+  deviceId: string | null;
+  revokedAt: string;
+};
+
+export type ExpireIdleSessionsResult = {
+  revoked: number;
+  expired: ExpiredSession[];
+};
+
+export type CloseEmployeeSessionsInput = {
+  employeeId: string;
+  reason?: AuthExpiredReason;
+  note?: string | null;
+};
+
+export type CloseEmployeeSessionsResult = {
+  employeeId: string;
+  revokedSessions: number;
+  attendanceClosed: boolean;
+};
+
 /** Valores por defecto de `RN-SES-02` / D-02 mientras Configuración no tiene fila. */
 export const DEFAULT_IDLE_MINUTES: Record<Role, number> = {
   admin: 10,
@@ -289,16 +316,50 @@ function sessionFromRow(token: string, row: SessionRow, employee: Employee): Ses
  * Autentica por PIN (verificación en Personal, solo servidor), crea la sesión
  * persistida con hash del token y abre el fichaje automático sin duplicarlo.
  */
-export function authenticate(
+function sessionExpiredError(message: string, reason?: string): AccessError {
+  return new AccessError("SESSION_EXPIRED", message, reason);
+}
+
+function recordSessionExpiry(
+  db: SqliteDb,
+  row: SessionRow,
+  at: string,
+  reason: "idle" | "expired",
+  detail: string,
+): void {
+  createAuditService(db, {
+    actorId: "system",
+    actorName: "Sistema",
+    deviceId: row.device_id,
+    ip: null,
+  }).record({
+    module: "acceso",
+    entity: "session",
+    entityId: row.employee_id,
+    action: reason === "idle" ? "expire_idle" : "expire_lifetime",
+    detail,
+    // Sin token ni hash: solo identidad y motivo (`RN-AUD-06`).
+    newValue: { employeeId: row.employee_id, reason, idleMinutes: row.idle_minutes },
+    createdAt: at,
+  });
+}
+
+/** `now >= last_seen_at + idle_minutes` (RN-SES-02). */
+export function isSessionIdleExpired(row: SessionRow, nowMs: number): boolean {
+  const lastSeenMs = Date.parse(row.last_seen_at);
+  if (!Number.isFinite(lastSeenMs)) return false;
+  return nowMs - lastSeenMs >= row.idle_minutes * 60_000;
+}
+
+/**
+ * Crea una sesión persistida y abre el fichaje automático (sin duplicarlo)
+ * para un empleado ya resuelto. Lo usan `authenticate` y el puente del store.
+ */
+export function createSessionForEmployee(
   tx: PosTransaction,
   context: AuthRequestContext,
-  input: AuthenticateInput,
+  employee: Employee,
 ): Session {
-  const employee = findActiveEmployeeByPin(tx.connection, String(input.pin ?? ""));
-  if (!employee) {
-    throw new AccessError("AUTH_FAILED", "PIN inválido o empleado inactivo.");
-  }
-
   const repo = new AccesoRepo(tx.connection);
   const createdAt = nowOf(context);
   const expiresAt = new Date(Date.parse(createdAt) + SESSION_MAX_LIFETIME_MS).toISOString();
@@ -313,6 +374,7 @@ export function authenticate(
     last_seen_at: createdAt,
     expires_at: expiresAt,
     revoked_at: null,
+    revoked_reason: null,
   };
   repo.insertSession(row);
 
@@ -337,30 +399,188 @@ export function authenticate(
 }
 
 /**
- * Reanuda una sesión por token vigente y actualiza `last_seen_at`.
- *
- * TODO(F3-01): el timeout por inactividad (`last_seen_at + idle_minutes`) y su
- * job de expiración (`auth:expired` con `reason='idle'`, sin cerrar el fichaje)
- * se implementan en F3-01; aquí solo se rechazan sesiones revocadas o de
- * empleados inactivos.
+ * Autentica por PIN (verificación en Personal, solo servidor), crea la sesión
+ * persistida con hash del token y abre el fichaje automático sin duplicarlo.
+ */
+export function authenticate(
+  tx: PosTransaction,
+  context: AuthRequestContext,
+  input: AuthenticateInput,
+): Session {
+  const employee = findActiveEmployeeByPin(tx.connection, String(input.pin ?? ""));
+  if (!employee) {
+    throw new AccessError("AUTH_FAILED", "PIN inválido o empleado inactivo.");
+  }
+  return createSessionForEmployee(tx, context, employee);
+}
+
+/**
+ * Reanuda una sesión por token vigente, actualiza `last_seen_at` y aplica el
+ * timeout por inactividad por rol (`RN-SES-02`). Al expirar por idle revoca la
+ * sesión, audita y lanza `SESSION_EXPIRED` con `reason='idle'`, SIN cerrar el
+ * fichaje (`RN-SES-03`, `RN-PER-02`).
  */
 export function resume(db: SqliteDb, input: ResumeInput): Session {
   const token = input.token?.trim();
   if (!token) {
-    throw new AccessError("SESSION_EXPIRED", "La sesión ya no está disponible. Ingresa tu PIN nuevamente.");
+    throw sessionExpiredError("La sesión ya no está disponible. Ingresa tu PIN nuevamente.");
   }
   const repo = new AccesoRepo(db);
   const tokenHash = hashSessionToken(token);
   const row = repo.findByTokenHash(tokenHash);
   if (!row || row.revoked_at) {
-    throw new AccessError("SESSION_EXPIRED", "La sesión ya no está disponible. Ingresa tu PIN nuevamente.");
+    throw sessionExpiredError(
+      "La sesión ya no está disponible. Ingresa tu PIN nuevamente.",
+      row?.revoked_reason ?? undefined,
+    );
   }
   const employee = getEmployee(db, row.employee_id);
   if (!employee || !employee.active) {
-    throw new AccessError("SESSION_EXPIRED", "La sesión ya no corresponde a un empleado activo.");
+    throw sessionExpiredError("La sesión ya no corresponde a un empleado activo.");
   }
-  repo.touchLastSeen(tokenHash, input.updatedAt ?? new Date().toISOString());
-  return sessionFromRow(token, row, employee);
+  const now = input.updatedAt ?? new Date().toISOString();
+  const nowMs = Date.parse(now);
+  if (!Number.isFinite(nowMs)) {
+    throw new AccessError("INVALID_INPUT", "La fecha de reanudación de sesión no es válida.");
+  }
+
+  if (isSessionIdleExpired(row, nowMs)) {
+    repo.revokeSession(tokenHash, now, "idle");
+    recordSessionExpiry(
+      db,
+      row,
+      now,
+      "idle",
+      "Sesión expirada por inactividad (idle).",
+    );
+    throw sessionExpiredError(
+      "La sesión expiró por inactividad. Ingresa tu PIN nuevamente.",
+      "idle",
+    );
+  }
+
+  const expiresAtMs = Date.parse(row.expires_at);
+  if (Number.isFinite(expiresAtMs) && nowMs >= expiresAtMs) {
+    repo.revokeSession(tokenHash, now, "expired");
+    recordSessionExpiry(
+      db,
+      row,
+      now,
+      "expired",
+      "Sesión expirada por fin de jornada.",
+    );
+    throw sessionExpiredError(
+      "La sesión expiró por fin de jornada. Ingresa tu PIN nuevamente.",
+      "expired",
+    );
+  }
+
+  repo.touchLastSeen(tokenHash, now);
+  return sessionFromRow(token, { ...row, last_seen_at: now }, employee);
+}
+
+/**
+ * Job de expiración por inactividad: recorre sesiones activas, revoca las que
+ * superan `last_seen_at + idle_minutes` con `revoked_reason='idle'`, audita y
+ * emite `auth:expired { reason:'idle', employeeId }`. NO toca `attendance`.
+ */
+export function expireIdleSessions(
+  tx: PosTransaction,
+  context: AuthRequestContext = {},
+  options: AccesoServiceOptions = {},
+): ExpireIdleSessionsResult {
+  const now = nowOf(context);
+  const nowMs = Date.parse(now);
+  if (!Number.isFinite(nowMs)) {
+    throw new AccessError("INVALID_INPUT", "La fecha del job de expiración no es válida.");
+  }
+  const repo = new AccesoRepo(tx.connection);
+  const emitter = options.events ?? new AccesoEventEmitter();
+  const expired: ExpiredSession[] = [];
+
+  for (const row of repo.listActiveSessions()) {
+    if (!isSessionIdleExpired(row, nowMs)) continue;
+    if (!repo.revokeSession(row.token_hash, now, "idle")) continue;
+    recordSessionExpiry(
+      tx.connection,
+      row,
+      now,
+      "idle",
+      "Sesión expirada por inactividad (job de sesiones).",
+    );
+    expired.push({ employeeId: row.employee_id, deviceId: row.device_id, revokedAt: now });
+    emitter.authExpired({
+      reason: "idle",
+      message: "La sesión expiró por inactividad. Ingresa tu PIN nuevamente.",
+      employeeId: row.employee_id,
+    });
+  }
+
+  return { revoked: expired.length, expired };
+}
+
+/**
+ * Cierre de turno: revoca TODAS las sesiones activas del empleado y cierra su
+ * fichaje abierto (`RN-PER-02`). No lo usa la expiración por idle.
+ */
+export function closeEmployeeSessionsAndAttendance(
+  tx: PosTransaction,
+  context: AccesoMutationContext,
+  input: CloseEmployeeSessionsInput,
+  options: AccesoServiceOptions = {},
+): CloseEmployeeSessionsResult {
+  const employeeId = input.employeeId?.trim();
+  if (!employeeId) throw new AccessError("INVALID_INPUT", "El empleado es obligatorio.");
+  const updatedAt = nowOf(context);
+  const reason: AuthExpiredReason = input.reason ?? "logout";
+  const repo = new AccesoRepo(tx.connection);
+  const employee = getEmployee(tx.connection, employeeId);
+  let attendanceClosed = false;
+  if (employee) {
+    const closed = closeOpenAttendance(
+      tx,
+      {
+        actorId: context.actorId,
+        actorName: context.actorName,
+        updatedAt,
+        commandId: context.commandId,
+        deviceId: context.deviceId,
+        ip: context.ip,
+      },
+      {
+        employeeId,
+        note: input.note?.trim() || "Cierre de turno",
+        at: updatedAt,
+        closedBy: context.actorId,
+      },
+    );
+    attendanceClosed = closed !== null;
+  }
+  const revokedSessions = repo.revokeSessionsByEmployee(employeeId, updatedAt, reason);
+
+  createAuditService(tx.connection, {
+    actorId: context.actorId,
+    actorName: context.actorName,
+    deviceId: context.deviceId,
+    ip: context.ip,
+  }).record({
+    module: "acceso",
+    entity: "session",
+    entityId: employeeId,
+    action: "close_shift_sessions",
+    detail: input.note?.trim() || "Cierre de turno: sesiones revocadas y fichaje cerrado.",
+    newValue: { employeeId, reason, revokedSessions, attendanceClosed },
+    commandId: context.commandId,
+  });
+
+  if (revokedSessions > 0) {
+    (options.events ?? new AccesoEventEmitter()).authExpired({
+      reason,
+      message: input.note?.trim() || "Turno cerrado. Inicia sesión nuevamente.",
+      employeeId,
+    });
+  }
+  return { employeeId, revokedSessions, attendanceClosed };
 }
 
 /**
@@ -393,7 +613,7 @@ export function logout(
     );
     attendanceClosed = closed !== null;
   }
-  repo.revokeSession(tokenHash, updatedAt);
+  repo.revokeSession(tokenHash, updatedAt, "logout");
 
   createAuditService(tx.connection, {
     actorId: employee?.id ?? row.employee_id,
@@ -434,7 +654,7 @@ export function invalidateAllSessions(
   }
   const updatedAt = nowOf(context);
   const repo = new AccesoRepo(tx.connection);
-  const revoked = repo.revokeAllActive(updatedAt);
+  const revoked = repo.revokeAllActive(updatedAt, input.reason);
 
   createAuditService(tx.connection, {
     actorId: context.actorId,

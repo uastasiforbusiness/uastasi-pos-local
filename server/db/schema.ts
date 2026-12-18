@@ -60,7 +60,8 @@ export const V2_TABLE_DDL = [
     created_at      TEXT NOT NULL,
     last_seen_at    TEXT NOT NULL,
     expires_at      TEXT NOT NULL,
-    revoked_at      TEXT
+    revoked_at      TEXT,
+    revoked_reason  TEXT
   )`,
 
   `CREATE TABLE IF NOT EXISTS attendance (
@@ -367,4 +368,6 @@ export function applyV2Schema(db: SqliteDb): void {
   // F2-17: efectivo entregado vs asignado en ventas (columnas aditivas para bases existentes).
   ensureColumn(db, "sales", "cash_assigned_cents", "INTEGER CHECK (cash_assigned_cents IS NULL OR cash_assigned_cents >= 0)");
   ensureColumn(db, "sales", "cash_tendered_cents", "INTEGER CHECK (cash_tendered_cents IS NULL OR cash_tendered_cents >= 0)");
+  // F3-01: motivo de revocación de sesión (idle/logout/backup_restore).
+  ensureColumn(db, "sessions", "revoked_reason", "TEXT");
 }

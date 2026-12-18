@@ -66,6 +66,32 @@ export class PersonalRepo {
       );
   }
 
+  /** Espejo idempotente de empleado legado (store v1) hacia `employees` v2. */
+  upsertEmployee(row: EmployeeRow): void {
+    this.db
+      .prepare(
+        `INSERT INTO employees (${EMPLOYEE_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           role = excluded.role,
+           pin_hash = excluded.pin_hash,
+           active = excluded.active,
+           rate_cents_per_hour = excluded.rate_cents_per_hour,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        row.id,
+        row.name,
+        row.role,
+        row.pin_hash,
+        row.active,
+        row.rate_cents_per_hour,
+        row.hire_date,
+        row.created_at,
+        row.updated_at,
+      );
+  }
+
   updateEmployeePin(id: string, pinHash: string, updatedAt: string): void {
     this.db
       .prepare("UPDATE employees SET pin_hash = ?, updated_at = ? WHERE id = ?")
