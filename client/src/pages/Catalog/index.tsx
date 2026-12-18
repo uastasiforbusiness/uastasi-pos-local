@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react";
 import { formatMoney } from "@shared/money";
 import { STATIONS, type Product, type Station } from "@shared/types";
 import { SectionIntro } from "@/components/pos/Primitives";
+import CategoriesPanel from "./CategoriesPanel";
 import { newCommandId } from "@/lib/commandId";
 import {
   centsToPesosInput,
@@ -261,57 +262,7 @@ export default function CatalogView({
         description="Registra artículos vendibles e insumos. Precio, costo y stock mínimo se guardan en centavos en el servidor."
       />
 
-      <section className="panel-card">
-        <div className="section-action-head">
-          <div>
-            <p className="eyebrow">Categorías</p>
-            <h3>Categorías y estación por defecto</h3>
-          </div>
-        </div>
-        <div className="inline-form">
-          <input
-            className="field-control"
-            value={categoryName}
-            onChange={event => setCategoryName(event.target.value)}
-            placeholder="Nombre de la categoría"
-          />
-          <select
-            className="field-control"
-            value={categoryStation}
-            onChange={event => setCategoryStation(event.target.value as Station)}
-          >
-            {STATIONS.map(station => (
-              <option key={station} value={station}>
-                {station === "bar" ? "Bar" : "Cocina"}
-              </option>
-            ))}
-          </select>
-          <button className="primary-button compact" disabled={busy} onClick={() => void saveCategory()}>
-            <Plus size={16} /> Nueva categoría
-          </button>
-        </div>
-        <div className="movement-list">
-          {categories.map(category => (
-            <div key={category.id}>
-              <span className="movement-type in">{category.station === "bar" ? "Bar" : "Cocina"}</span>
-              <p>
-                {category.name}
-                <small>{category.active ? "Activa" : "Inactiva"}</small>
-              </p>
-              {category.active && (
-                <button
-                  className="tiny-button danger"
-                  disabled={busy}
-                  onClick={() => void removeCategory(category)}
-                >
-                  Baja
-                </button>
-              )}
-            </div>
-          ))}
-          {!categories.length && <p className="muted-copy">Aún no hay categorías registradas.</p>}
-        </div>
-      </section>
+      <CategoriesPanel notify={notify} refreshSnapshot={refreshSnapshot} />
 
       <div className="section-action-head">
         <SectionIntro
