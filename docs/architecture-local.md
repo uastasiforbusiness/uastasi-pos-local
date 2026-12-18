@@ -103,6 +103,18 @@ La evidencia automática en Linux headless está en `server/desktopHardening.tes
 4. **Corte de energía real (P-03/P-05/P-09):** con el UPS/equipo piloto, abre turno, crea una comanda, encola un ticket y corta la alimentación durante escritura o mata el proceso con `taskkill /F`. Reabre: la base debe abrir sin error, la sesión debe estar vigente dentro del idle, el turno/comanda/cola deben conservarse y no deben aparecer filas a medias. Restaura un respaldo desde Configuración: todas las estaciones deben pedir PIN de nuevo (`backup_restore`).
 5. **Fuses de empaquetado:** en el ejecutable empaquetado confirma que `ELECTRON_RUN_AS_NODE=1` no ejecuta Node y que `--inspect` no abre el inspector (`runAsNode`/`nodeCliInspect` off). Documenta el resultado en este checklist.
 
+**Aceptación F3-09 — verificación automática verde; comprobaciones manuales PENDIENTES en piloto Windows/navegador (18 dic 2026)**
+
+Las 16 pruebas P-03, P-05, P-07, P-09, P-15..P-20, P-23, P-26..P-30 tienen prueba automática verde en `pnpm test` (57 archivos / 547 pruebas, 42.96 s). Lo que depende de hardware, Windows real o UI visible sigue PENDIENTE de comprobación manual:
+
+- **P-03/P-05/P-09:** repetir reinicio, corte de energía y restore en el equipo piloto Windows con UPS/switch (checklist F3-07 arriba).
+- **P-07/P-20/P-28:** validar reconexión KDS, expiración por idle y bloqueo de PIN desde navegador/LAN real.
+- **P-15/P-23/P-29:** validar en la UI de onboarding/perfil el bloqueo, el modo Solo KDS auditado y el error `STATION_IN_USE`.
+- **P-16/P-17:** validar en la UI de Configuración el override `bar` con cocina y el bloqueo `PENDING_ORDERS_EXIST`.
+- **P-18:** ejecutar test print contra impresora física en Windows; la prueba automática usa impresora simulada.
+- **P-19/P-27:** validar restore y respaldos automáticos desde la UI/archivo real en Windows.
+- **P-26/P-30:** validar retención y descarga CSV desde la UI con datos de prueba.
+
 **Vistas por dominio F2-09 — PENDIENTE verificación manual en navegador**
 
 No hay runner de navegador en este repo y la tarea F2-09 no ejecuta `pnpm dev`; el siguiente checklist queda documentado para ejecutarlo con `pnpm build && pnpm start` (o el instalador) sobre datos de prueba. Sustituir «PENDIENTE» por la fecha y el responsable solo al observar el resultado.

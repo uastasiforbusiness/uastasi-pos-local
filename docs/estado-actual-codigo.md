@@ -50,15 +50,16 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 
 ## 6. Verificación
 
-Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F2-11:
+Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F3-09:
 
 | Comando | Resultado en Linux |
 |---|---|
 | `pnpm check` (`tsc --noEmit`) | Verde |
-| `pnpm test` (`vitest run`) | **56 archivos y 545 pruebas verdes**, duración **41.27 s** (18 dic 2026). Incluye las 19 pruebas de F3-07 y las 4 de F3-10 (`server/e2e/desktopRuntime.test.ts`). |
+| `pnpm test` (`vitest run`) | **57 archivos y 547 pruebas verdes**, duración **42.96 s** (18 dic 2026). Incluye las 19 pruebas de F3-07, las 4 de F3-10 (`server/e2e/desktopRuntime.test.ts`) y las 2 de aceptación F3-09 (`server/modules/acceptance-f3.test.ts`: P-07 y P-28). |
 | `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` | 11/11 verdes (1.74 s): P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24. |
-| `pnpm build` (`vite build && esbuild`) | Verde (1850 módulos; aviso de chunk >500 kB, no bloqueante). |
-| `pnpm exec vitest run --coverage` | Verde (F3-11): **56 archivos / 545 pruebas**, **88.39 % líneas** y **76.2 % ramas** en el conjunto crítico configurado en `vitest.config.ts` (`@vitest/coverage-v8@2.1.9`). |
+| `pnpm build` (`vite build && esbuild`) | Verde (1922 módulos; Vite 3.69 s; `dist/index.js` 622.8 kB; aviso de chunk >500 kB, no bloqueante). |
+| `pnpm exec vitest run --coverage` | Verde (F3-11, medido con 56 archivos / 545 pruebas): **88.39 % líneas** y **76.2 % ramas** en el conjunto crítico configurado en `vitest.config.ts` (`@vitest/coverage-v8@2.1.9`). |
+| `pnpm exec vitest run server/modules/acceptance-f3.test.ts` | 2/2 verdes (2.51 s): P-07 KDS reconecta con watermark y P-28 rate limit de PIN. |
 | `pnpm desktop:check` | Verde (`node --check desktop/main.cjs`, 18 dic 2026). |
 
 ### 6.1 Cobertura de módulos críticos (F3-11, 18 dic 2026)
@@ -84,6 +85,20 @@ Ningún módulo crítico queda por debajo del 70 % de líneas; no se abrió tick
 | Autorización por evento en socket | CERRADO | `SOCKET_EVENT_POLICY` en `server/pos/socketServer.ts:26` con roles por evento; `authorizeSocketEvent` valida rol, niega evento sin política y audita; pruebas `socketServer.test.ts` (kitchen denegado cash:open/product:save, cashier permitido order:create, headers forjados ignorados) | F2-15 | 9e50fab |
 | Idempotencia `commandId` | PARCIAL | Middleware con hash de payload (`CONFLICT` auditado), `runMutation` en routers tRPC, router `printers` y replay de `createOrder` probado (P-01/P-11); los servicios modulares no se envuelven solos y los comandos Socket `order:create`/`table:checkout`/`cash:close`/`product:save` no pasan por `processed_commands` | F2-07 | pendiente |
 | Cobertura de módulos críticos (pagos/stock/permisos) | CERRADO | F3-11 opción A: `@vitest/coverage-v8@2.1.9` en `vitest.config.ts`; Pagos 92.75 %, Stock 90.52 %, Permisos 81.21 %, Auth/socket 87.24 % de líneas (todas ≥70 %); `pnpm exec vitest run --coverage` verde con 56 archivos / 545 pruebas | F3-11 | ver `git log` F3-11 |
+
+### 7.2 Riesgos cerrados en F3 (18 dic 2026)
+
+| Riesgo de fase | Estado | Evidencia y prueba |
+|---|---|---|
+| Sesiones perdidas tras reinicio, idle que cerraba fichaje y PIN sin rate limit | CERRADO | Sesiones persistidas en SQLite, job de idle por rol sin cerrar fichaje, `PIN_RATE_LIMITED` por dispositivo/IP; `server/pos/store.test.ts` P-20, `server/modules/acceso/acceso.test.ts` P-20, `server/modules/acceptance-f3.test.ts` P-28; `server/db/recovery.test.ts` P-03 |
+| KDS duplicaba o perdía tickets al reconectar | CERRADO | `event_outbox` con `seq`, `kds_acks` por pantalla y replay `seq > lastSeq`; `server/modules/comandas/kds.test.ts` y `server/modules/acceptance-f3.test.ts` P-07 |
+| KDS/impresión sin fallback ante estación o impresora offline | CERRADO | Heartbeat KDS, fallback `order_delta` idempotente, cola con reintentos/backoff y fallback marcado; `server/modules/comandas/fallback.test.ts`, `server/modules/impresion/acceptance.test.ts` P-06/P-18 |
+| Respaldos manuales, restore sin invalidar sesiones y corte de energía | CERRADO | Job automático cada 15 min, copia externa con reintentos, restore atómico que invalida sesiones y emite `auth:expired backup_restore`; `server/modules/respaldos/automatic.test.ts` P-19/P-27, `server/db/recovery.test.ts` P-05/P-09 |
+| Onboarding incompleto y estaciones sin impresora | CERRADO | Checklist de 7 puntos, bloqueo `ONBOARDING_INCOMPLETE`, bypass Solo KDS auditado, purga de PIN inicial, `STATION_IN_USE` al desactivar con comandas; `server/modules/configuracion/onboarding.test.ts` P-15/P-23/P-29 |
+| Auditoría con retención corta y CSV con secretos | CERRADO | Retención mínima 365 días (`RETENTION_BELOW_MINIMUM`), CSV con actor/módulo/valores y redacción de PIN/hash/token; `server/modules/auditoria/f3-06.test.ts` P-26/P-30 |
+| Electron shell sin hardening y recuperación tras caída | CERRADO | Single-instance lock, watchdog, CSP, sandbox/preload, validación IPC, fuses, HTTPS local opcional y pruebas de reinicio/corte; `server/desktopHardening.test.ts`, `server/_core/httpsLocal.test.ts`, `server/_core/securityHeaders.test.ts`, `server/db/recovery.test.ts` P-03/P-05/P-09 (manual Windows pendiente en §2.1 de `architecture-local.md`) |
+| Perfil `bar` con cocina y cambio de perfil con comandas | CERRADO | Override `kitchen.enabled=true` con impresión en cocina/barra, `PENDING_ORDERS_EXIST` con comandas abiertas, eventos de perfil/flags; `server/modules/configuracion/profile.test.ts` P-16/P-17 |
+| Automatización de escritorio/navegador y cobertura medible | CERRADO | F3-10 opción B (`server/e2e/desktopRuntime.test.ts`: doble proceso, puerto estricto y reconexión Socket.io) y F3-11 opción A (`@vitest/coverage-v8@2.1.9`, todos los módulos críticos ≥70 % de líneas) |
 
 ## 7.1 Riesgos abiertos (deuda)
 
@@ -133,3 +148,31 @@ F2 — Datos v2 y modularización queda cerrada con la aceptación de F2-11 y de
 - **F2-17 (menor):** la UI de cobro aún no captura el efectivo entregado; el dominio sí acepta `cashTenderedCents`.
 - **F3-11:** cerrado con `@vitest/coverage-v8@2.1.9` (devDependency) y reporte `v8` en `vitest.config.ts`; cobertura de líneas por módulo crítico en §6.1, todos ≥70 %.
 - **F0-02:** driver/empaquetado pendiente de entorno Windows; `node scripts/check-sqlite.mjs` verde en Linux.
+
+
+## 10. F3 cerrada (18 dic 2026)
+
+F3 — Endurecimiento queda cerrada con la aceptación F3-09. No se cambió lógica de negocio en el cierre: se añadió `server/modules/acceptance-f3.test.ts` (2 pruebas que etiquetan P-07 y P-28) y se actualizó la documentación. F3-01..F3-08 ya estaban cerrados; F3-10 cerró con la opción B (automatización Node/Socket.io sin Electron real) y F3-11 con la opción A (cobertura `v8` con `@vitest/coverage-v8@2.1.9`).
+
+**Línea base final de F3 (Linux, Node 24.23, 18 dic 2026):** `pnpm check` verde; `pnpm test` **57 archivos / 547 pruebas verdes** en **42.96 s**; `pnpm build` verde (1922 módulos, Vite 3.69 s, `dist/index.js` 622.8 kB); `pnpm desktop:check` verde; `pnpm exec vitest run --coverage` verde en F3-11 con 88.39 % de líneas en el conjunto crítico.
+
+| Prueba | Resultado | Evidencia principal |
+|---|---|---|
+| P-03 | Verde | `server/db/recovery.test.ts`: reinicio con `SIGKILL` conserva sesiones, turno, comanda y cola |
+| P-05 | Verde | `server/db/recovery.test.ts` y `server/modules/acceptance-f2.test.ts`: WAL + `synchronous=FULL` sin corrupción |
+| P-07 | Verde | `server/modules/acceptance-f3.test.ts` y `server/modules/comandas/kds.test.ts`: reconexión con watermark, sin duplicar ni perder tickets |
+| P-09 | Verde | `server/db/recovery.test.ts`: restore invalida sesiones persistidas y exige relogin |
+| P-15 | Verde | `server/modules/configuracion/onboarding.test.ts`: bloqueo inicial y liberación con test print o Solo KDS auditado |
+| P-16 | Verde | `server/modules/configuracion/profile.test.ts`: perfil `bar` con cocina imprime sin cambiar de perfil |
+| P-17 | Verde | `server/modules/configuracion/profile.test.ts`: cambio con comandas devuelve `PENDING_ORDERS_EXIST` |
+| P-18 | Verde | `server/modules/impresion/acceptance.test.ts`: test print online <3 s / offline `PRINTER_OFFLINE`; cola offline en P-06 |
+| P-19 | Verde | `server/modules/respaldos/automatic.test.ts`: restore invalida sesiones y emite `auth:expired backup_restore` |
+| P-20 | Verde | `server/pos/store.test.ts` y `server/modules/acceso/acceso.test.ts`: idle cierra sesión, fichaje sigue abierto y reauth no duplica |
+| P-23 | Verde | `server/modules/configuracion/onboarding.test.ts`: estación activa sin impresora bloquea guardar salvo Solo KDS |
+| P-26 | Verde | `server/modules/auditoria/f3-06.test.ts`: retención <365 devuelve `RETENTION_BELOW_MINIMUM` |
+| P-27 | Verde | `server/modules/respaldos/automatic.test.ts`: job crea archivo nuevo cada 15 min |
+| P-28 | Verde | `server/modules/acceptance-f3.test.ts` y `server/pos/authHttp.test.ts`: rate limit de PIN activo (`PIN_RATE_LIMITED`) |
+| P-29 | Verde | `server/modules/configuracion/onboarding.test.ts`: desactivar estación con comandas devuelve `STATION_IN_USE` |
+| P-30 | Verde | `server/modules/auditoria/f3-06.test.ts`: CSV con actor/módulo/valores sin PIN ni hash |
+
+**Deuda fuera de la aceptación automática:** siguen pendientes las comprobaciones manuales en Windows/Electron/navegador real documentadas en `docs/architecture-local.md` §2.1 (foco de ventana, diálogo nativo, corte de energía físico, test print físico, UI de perfil/onboarding/respaldos); F2-07 sigue parcial y F0-02 espera entorno Windows. No se abrió ningún ticket F3-12+. Observación de ejecución: en la primera corrida completa, `server/modules/auditoria/service.test.ts` falló por un falso positivo aleatorio (un UUID generado al azar contenía la subcadena `"1234"`); la repetición completa pasó 57/547 sin cambios de código.
