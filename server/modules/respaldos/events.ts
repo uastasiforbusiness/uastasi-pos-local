@@ -23,3 +23,14 @@ export type RespaldosEvent = {
   type: typeof RespaldosEvents.BackupCompleted;
   payload: BackupCompletedPayload;
 };
+
+export type RespaldosEventListener = (event: RespaldosEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class RespaldosEventEmitter {
+  constructor(private readonly listener?: RespaldosEventListener) {}
+
+  backupCompleted(payload: BackupCompletedPayload): void {
+    this.listener?.({ type: RespaldosEvents.BackupCompleted, payload });
+  }
+}
