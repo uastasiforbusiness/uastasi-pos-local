@@ -108,6 +108,8 @@ async function startLocalPos() {
   process.env.UASTASI_EMBEDDED = "true";
   if (initialPin.pin) process.env.UASTASI_INITIAL_ADMIN_PIN = initialPin.pin;
   process.env.POS_DATA_FILE = dataFilePath();
+  // El servicio de onboarding/personal purga este archivo al completar o cambiar PIN.
+  process.env.UASTASI_INITIAL_PIN_FILE = activationFilePath();
   process.env.UASTASI_STATIC_DIR = path.join(appRoot, "dist", "public");
   fs.mkdirSync(path.dirname(process.env.POS_DATA_FILE), { recursive: true });
   let serverModule;

@@ -3,6 +3,7 @@ import { trpc } from "@/lib/trpc";
 
 import type { CommandContext, SettingsAction, SettingsMutation } from "./contracts";
 import type { SettingsSectionAdapters } from "./index";
+import type { SettingsSectionId } from "./navigation";
 import type {
   PrinterForm,
   PrinterRouteForm,
@@ -294,15 +295,84 @@ export function useTrpcPrintersAdapter(fallback?: PrintersSectionProps): Printer
   };
 }
 
-/** Hook compuesto para conectar la sección 7 sin tocar los demás stubs. */
+const ONBOARDING_UI: Record<
+  number,
+  { title: string; description: string; targetSection: SettingsSectionId }
+> = {
+  1: { title: "Perfil de negocio configurado", description: "Perfil activo y nombre del negocio definidos.", targetSection: "profile" },
+  2: { title: "Al menos un empleado admin con PIN", description: "Empleado activo con rol admin y PIN hasheado.", targetSection: "staff" },
+  3: { title: "Al menos una impresora configurada", description: "Impresora activa o modo Solo KDS aceptado.", targetSection: "printers" },
+  4: { title: "Al menos una categoría y un producto", description: "Catálogo mínimo activo para operar.", targetSection: "catalog" },
+  5: { title: "Al menos una zona/mesa o delivery configurado", description: "Topología de salón o zona de delivery activa.", targetSection: "tables" },
+  6: { title: "Al menos un método de pago activo", description: "Catálogo de pagos con al menos un método habilitado.", targetSection: "payments" },
+  7: { title: "Test print exitoso o modo Solo KDS aceptado", description: "Job test_print en done o bypass auditado de admin.", targetSection: "printers" },
+};
+
+/**
+ * Adaptador tRPC de la sección `onboarding` (F3-05).
+ * La UI presenta el checklist calculado por el servidor y envía comandos;
+ * el bloqueo operativo y la purga del PIN viven en el backend.
+ */
+export function useTrpcOnboardingAdapter(): SettingsSectionAdapters["onboarding"] {
+  const utils = trpc.useUtils();
+  const statusQuery = trpc.business.onboarding.status.useQuery(undefined, {
+    refetchInterval: 5_000,
+    retry: false,
+  });
+  const complete = trpc.business.onboarding.complete.useMutation();
+  const enableNoPrinter = trpc.business.onboarding.enableNoPrinterMode.useMutation();
+
+  const status = statusQuery.data;
+  const checklist = status?.checklist ?? [];
+  const firstPending = checklist.findIndex(item => !item.completed);
+  const items = checklist.map((item, index) => {
+    const meta = ONBOARDING_UI[item.stepId];
+    return {
+      id: `step-${item.stepId}`,
+      title: meta?.title ?? `Paso ${item.stepId}`,
+      description: meta?.description ?? "",
+      status: item.completed ? ("done" as const) : index === firstPending ? ("current" as const) : ("pending" as const),
+      blocking: true,
+      targetSection: meta?.targetSection,
+    };
+  });
+
+  const refresh = async () => {
+    await utils.business.onboarding.status.invalidate();
+  };
+
+  return {
+    data: {
+      completed: status?.completed ?? false,
+      statusLabel: status?.completed ? (status.readOnly ? "Completado (solo lectura)" : "Completado") : "Pendiente",
+      items,
+      noPrinterMode: status?.noPrinterMode ?? false,
+    },
+    isLoading: statusQuery.isLoading,
+    isSaving: complete.isPending || enableNoPrinter.isPending,
+    error: statusQuery.error?.message ?? complete.error?.message ?? enableNoPrinter.error?.message ?? null,
+    onEnableNoPrinterMode: async (reason: string, context: CommandContext) => {
+      await enableNoPrinter.mutateAsync({ commandId: context.commandId, reason });
+      await refresh();
+    },
+    onComplete: async (context: CommandContext) => {
+      await complete.mutateAsync({ commandId: context.commandId });
+      await refresh();
+    },
+  };
+}
+
+/** Hook compuesto para conectar secciones reales sin tocar los demás stubs. */
 export function useTrpcSettingsAdapters(): SettingsSectionAdapters {
   const printers = useTrpcPrintersAdapter();
+  const onboarding = useTrpcOnboardingAdapter();
   return useMemo(
     () => ({
       ...createStubSettingsAdapters(),
       printers,
+      onboarding,
     }),
-    [printers],
+    [printers, onboarding],
   );
 }
 
