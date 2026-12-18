@@ -70,7 +70,7 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 
 ## 7.1 Riesgos abiertos (deuda)
 
-- **Datos y dinero:** los cambios del store aún pueden dejar v2 desactualizado. Los cálculos principales de ventas y caja usan centavos, pero el blob y la UI aún intercambian pesos decimales (F2-03/F2-16). La idempotencia no cubre todos los comandos críticos (F2-07).
+- **Datos:** los cambios del store aún pueden dejar v2 desactualizado. El dinero del blob y la UI ya se persiste y consume en centavos enteros (`moneyVersion: 2`, F2-16). La idempotencia no cubre todos los comandos críticos (F2-07).
 - **Cobros:** el reparto mixto exige importe exacto. El servidor no recibe efectivo entregado ni calcula vuelto. Un desglose inválido no persiste la venta, pero el checkout legado marca la orden como pagada en memoria antes de validar el desglose (F2-17).
 - **Permisos de caja:** la matriz comprueba roles, no la titularidad del turno. `LocalPosStore.closeShift` acepta a cualquier cajero activo cuando hay un turno abierto, aunque lo haya abierto otro cajero (F2-18).
 - **Windows:** queda por confirmar el instalador, el foco de la ventana, el diálogo nativo de puerto ocupado y la reconexión desde un navegador real. Consulta [el checklist operativo](architecture-local.md#21-checklist-manual-f2-14f2-15-electron-puerto-y-red).
