@@ -58,7 +58,17 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 | `vitest run --coverage` | No generó informe: falta `@vitest/coverage-v8`. No se añadió la dependencia. No hay un porcentaje de líneas verificado. |
 | `pnpm build`, `pnpm desktop:check`, `node scripts/check-sqlite.mjs` | Verdes. |
 
-## 7. Riesgos abiertos
+## 7. Tabla de riesgos originales (F2)
+
+| Riesgo | Estado | Evidencia | Ticket | Commit |
+|---|---|---|---|---|
+| Socket.io auth / CORS / payload 1 MB / headers actor | CERRADO | `grep -rn "origin: true"` → 0; middleware auth en handshake (`server/pos/socketServer.ts:146`); pruebas de `socketSecurity.test.ts` (handshake sin token), `bodyLimits.test.ts` (payload >1 MB → 413), `socketServer.test.ts` (rol por evento) | F2-14, F2-15 | 9e50fab, 9e50fab |
+| Dinero flotante / centavos | MITIGADO | `shared/money.ts` con `toCents`/`fromCents`/`roundHalfUp`; dominio en enteros; tipos legacy en UI/blob pendientes de remover en F2-16: `server/pos/store.ts` Sale.total/subtotal/tax (119-121), `client/src/pages/Home.tsx` PaymentDialogState.total (15), Sale.total/subtotal/tax/cost (25), `server/db/migrations/v2MigrationMapping.ts:127` cast | F2-03, F2-16 | 95899b3 (F2-16 pendiente) |
+| Lastre de plantilla Manus | CERRADO | `grep __manus__` / `template.json` sin imports en código; eliminado del lockfile | F0-01 | b56dea6 |
+| Autorización por evento en socket | CERRADO | `SOCKET_EVENT_POLICY` en `server/pos/socketServer.ts:26` con roles por evento; `authorizeSocketEvent` valida rol, niega evento sin política y audita; pruebas `socketServer.test.ts` (kitchen denegado cash:open/product:save, cashier permitido order:create, headers forjados ignorados) | F2-15 | 9e50fab |
+| Cobertura de módulos críticos (pagos/stock/permisos) | ABIERTO | `vitest run --coverage` no ejecuta (falta `@vitest/coverage-v8`) | F3-11 | pendiente |
+
+## 7.1 Riesgos abiertos (deuda)
 
 - **Datos y dinero:** los cambios del store aún pueden dejar v2 desactualizado. Los cálculos principales de ventas y caja usan centavos, pero el blob y la UI aún intercambian pesos decimales (F2-03/F2-16). La idempotencia no cubre todos los comandos críticos (F2-07).
 - **Cobros:** el reparto mixto exige importe exacto. El servidor no recibe efectivo entregado ni calcula vuelto. Un desglose inválido no persiste la venta, pero el checkout legado marca la orden como pagada en memoria antes de validar el desglose (F2-17).
