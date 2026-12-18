@@ -18,6 +18,7 @@ import { drawerPulse, init } from "./escpos/commands";
 import { PrintEvents } from "./events";
 import { PrinterHealthMonitor } from "./health";
 import type { Clock, PrintJobsRepo } from "./repo";
+import { PRINT_JOBS_DDL, PRINT_JOBS_INDEXES } from "./schema";
 import { renderTestPrint, type TestPrintData } from "./templates";
 import type {
   Codepage,
@@ -94,6 +95,12 @@ export type PrintService = {
   start(): void;
   stop(): void;
 };
+
+/** Crea el esquema del módulo (usado por el runner de migraciones). */
+export function ensurePrintJobsSchema(db: SqliteDb): void {
+  db.exec(PRINT_JOBS_DDL);
+  for (const index of PRINT_JOBS_INDEXES) db.exec(index);
+}
 
 /** Registro de impresoras en memoria (pruebas / arranque sin Configuración). */
 export function createInMemoryPrinterRegistry(printers: PrinterConfig[]): PrinterRegistry {

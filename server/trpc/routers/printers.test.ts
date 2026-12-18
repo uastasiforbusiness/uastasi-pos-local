@@ -27,8 +27,11 @@ function createClient(): PosDbClient {
     updatedAt: "2026-12-18T20:00:00.000Z",
   });
   // `printer_routes.category_id` referencia `categories` (dueño: Catálogo, F2).
-  client.connection.exec("CREATE TABLE IF NOT EXISTS categories (id TEXT PRIMARY KEY)");
-  client.connection.prepare("INSERT INTO categories (id) VALUES (?)").run("cat-bebidas");
+  client.connection
+    .prepare(
+      "INSERT INTO categories (id, name, station, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run("cat-bebidas", "Bebidas", "bar", ADMIN.id, "2026-12-18T20:00:00.000Z");
   clients.push(client);
   return client;
 }

@@ -33,8 +33,11 @@ function createClient(): PosDbClient {
   applyCoreSchema(client.connection);
   initializeConfiguration(client, CONTEXT);
   // `printer_routes.category_id` referencia `categories` (dueño: Catálogo, F2).
-  client.connection.exec("CREATE TABLE IF NOT EXISTS categories (id TEXT PRIMARY KEY)");
-  client.connection.prepare("INSERT INTO categories (id) VALUES (?)").run("cat-bebidas");
+  client.connection
+    .prepare(
+      "INSERT INTO categories (id, name, station, updated_by, updated_at) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run("cat-bebidas", "Bebidas", "bar", CONTEXT.actorId, CONTEXT.updatedAt ?? new Date().toISOString());
   clients.push(client);
   return client;
 }

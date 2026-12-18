@@ -26,7 +26,7 @@
 
 ## F2 — Datos v2 y modularización
 
-- [ ] **F2-01** DDL v2 completo, migraciones, seed y vistas derivadas (`v_product_stock`, `v_table_status`)
+- [x] **F2-01** DDL v2 completo, migraciones, seed y vistas derivadas (`v_product_stock`, `v_table_status`) ✅ 17 dic 2026: `server/db/schema.ts` con DDL normativo de todas las tablas v2 restantes, CHECK, índices únicos y vistas; `applyCoreSchema` compone Configuración, Auditoría, idempotencia, Impresión y esquema v2 de forma idempotente; `server/db/schema.test.ts` (4 pruebas: creación limpia/FKs, CHECK e índices parciales, stock derivado y estado de mesa derivado) verde; `tsc --noEmit` y suite completa verdes (21 archivos / 236 pruebas)
 - [ ] **F2-02** Migración automática e idempotente v1→v2 con respaldo previo, verificación de totales y cuarentena
 - [ ] **F2-03** Dinero en centavos (`shared/money.ts` half-up) y congelamiento de precio/costo/IVA por línea
 - [ ] **F2-04** Módulos Catálogo, Inventario y Mesas (flags combinables, `trackStock`, ledger, estado derivado)
