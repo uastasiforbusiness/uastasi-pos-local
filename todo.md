@@ -72,7 +72,7 @@
 - [x] **F4-02** Catálogo completo en UI (categorías, flags, `trackStock`, override, recetas, precio 0) (P-22, P-23) — `pnpm exec vitest run server/modules/catalogo/f4-02.test.ts` ✅ 18 dic 2026: 15/15 pruebas (incluye P-22/P-23, `stationOverride` en impresión, SKU `CONFLICT`, precio 0, receta combinada, stock solo lectura, cajero `FORBIDDEN`, MXN); `pnpm check` verde; `pnpm test` 58 archivos / 562 pruebas verdes (47.29 s); `pnpm build` verde. Commits `d70ad2f`, `440336d`, commit de cierre de F4-02; verificación visual manual pendiente en `docs/architecture-local.md` §2.1
 - [ ] **F4-03** Delivery: zonas, fees, hora prometida, repartidores y ticket delivery/pickup
 - [ ] **F4-04** Reportes CSV y separación operativo/auditoría + umbrales
-- [ ] **F4-05** Settings 15 secciones integradas + red/servidor + respaldos UI
+- [x] **F4-05** Settings 15 secciones integradas + red/servidor + respaldos UI — `pnpm exec vitest run server/trpc/settings-f4-05.test.ts` ✅ 18 dic 2026: 18/18 pruebas (persistencia de las secciones, guard cajero, validaciones inválidas, restore con motivo/RESTORE que invalida sesiones y audita, red/estaciones/health, backup automático y estado, CSV de auditoría sin secretos, idle nuevos vs existentes, accesibilidad estática); `pnpm check` verde; `pnpm test` 60 archivos / 591 pruebas verdes (43.73 s); `pnpm build` verde. 15 secciones con adaptadores tRPC reales; pendiente verificación manual en `docs/architecture-local.md` §2.1. Nota: respaldo periódico siempre activo por RN-BAK-01/ESP-CFG-94; F4-03/F4-04 siguen abiertos
 - [ ] **F4-06** Checklist de go-live y piloto La Recaída Bar (P-16, P-17, P-29; una semana de operación)
 
 ## F5+ — Post-piloto (no bloquea el piloto)

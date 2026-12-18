@@ -152,6 +152,21 @@ Evidencia automática en Linux (18 dic 2026): `pnpm exec vitest run server/modul
 
 **Evidencia automática F2-09 (18 dic 2026):** `pnpm check` verde; `pnpm build` verde; `pnpm test` 44 archivos / 401 pruebas verdes (21.48 s) con `server/architecture.test.ts` verde dentro de la suite; `grep -rn "window.print" client/` sin resultados; `client/src/pages/Home.tsx` con 162 líneas (<200); matriz de navegación verificada con `allowedViewsForRole` (admin: todas + settings; cashier: pos/tables/cash; waiter: pos/tables; kitchen: kds; courier: delivery). La verificación visual en navegador queda pendiente conforme al checklist anterior.
 
+**Checklist manual F4-05 (Settings 15 secciones, red y respaldos) — PENDIENTE verificación en Windows/navegador**
+
+La evidencia automática en Linux está en `server/trpc/settings-f4-05.test.ts` (18 pruebas): persistencia por sección, guard de cajero, validaciones inválidas, restore con motivo/`RESTORE` que invalida sesiones, red/estaciones/health, estado de backup automático, CSV de auditoría sin secretos, idle de sesiones nuevas vs existentes y accesibilidad estática. La comprobación manual en el piloto es:
+
+1. Entra como admin y recorre las 15 secciones con `Tab`/`Shift+Tab` y `Enter`; comprueba el foco visible en botones, inputs y navegación lateral (también con flechas, `Home`/`End`).
+2. Abre el menú móvil y un diálogo de confirmación; pulsa `Esc` y confirma que se cierran sin guardar.
+3. Guarda un cambio en Negocio, Personal, Delivery, Pagos, Seguridad, Caja, Auditoría, Reportes y Respaldos; recarga y verifica que persiste. Prueba un valor inválido y confirma el mensaje claro sin mutación.
+4. Como cajero intenta abrir Settings o llama una sección administrativa; debe recibir `FORBIDDEN`/`PERMISSION_DENIED` (solo lectura operativa donde Reportes lo permite).
+5. En Red y servidor con al menos dos estaciones conectadas, confirma la lista de estaciones, la IP/puerto y que health se refresca cada ~10 s.
+6. En Respaldos crea uno manual, verifica el estado del último backup automático y el switch de cierre de turno. El respaldo periódico debe figurar siempre activo (RN-BAK-01/ESP-CFG-94).
+7. Restaura un respaldo: escribe `RESTORE`, captura un motivo obligatorio, confirma y verifica que TODAS las estaciones piden PIN de nuevo. Revisa en Auditoría la entrada `respaldos/restore` con el motivo capturado y que el CSV no exponga secretos.
+8. En Seguridad verifica la lista de sesiones activas y que «Revocar» invalida la estación correspondiente; en Caja prueba apertura manual del cajón con motivo (si hay impresora de caja).
+
+> Nota de alcance: F4-03 (Delivery) y F4-04 (Reportes) siguen abiertos en `todo.md`; F4-05 conectó sus secciones a los endpoints existentes sin marcarlos como cerrados.
+
 ### 2.2 Decisión de automatización F3-10 (18 dic 2026)
 
 **Decisión: opción B — scripts y pruebas en Node/Socket.io sin Electron real ni nuevas dependencias.** Motivo: valida de forma determinista el puerto estricto, la competencia de dos procesos y la reconexión con token en el servidor real, sin descargar Playwright/Chromium ni depender de una sesión gráfica en Linux headless. Consecuencia: estas pruebas corren en `pnpm test` en CI/Linux; el foco de la ventana Electron, el texto del diálogo nativo y la parte visual del navegador quedan en el checklist manual de Windows de arriba. Se reevaluará Playwright en F4 si el piloto exige automatizar la GUI real. Implementación: `server/e2e/desktopRuntime.test.ts` (4 pruebas: puerto reservado con `findAvailablePort` estricto, hijo bloqueado con puerto ocupado, doble proceso servidor y reconexión Socket.io tras `SIGKILL` + reinicio).

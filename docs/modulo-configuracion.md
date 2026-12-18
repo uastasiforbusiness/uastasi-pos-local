@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.9 — Aprobado |
+| **Versión** | 1.10 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
 | **Documento padre** | `docs/reglas.md` v1.14 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
@@ -281,7 +281,7 @@ CREATE INDEX idx_settings_category ON settings(category);
 | `business` | `business.name`, `business.rfc`, `business.address`, `business.phone`, `business.currency`, `business.ticket_legend` | `BusinessSettingsSchema` |
 | `tax` | `tax.iva_rate` (16 por defecto), `tax.rounding` (`half-up`) | `TaxSettingsSchema` |
 | `session` | `session.idle_min_cashier`, `session.idle_min_waiter`, `session.idle_min_kitchen`, `session.idle_min_admin` | `SessionSettingsSchema` |
-| `security` | `security.pin_rate_socket`, `security.pin_rate_ip`, `security.audit_retention_days` | `SecuritySettingsSchema` |
+| `security` | `security.pin_rate_socket`, `security.pin_rate_ip`, `security.audit_retention_days`, `security.next_account_review_date` (F4-05, fecha `YYYY-MM-DD` o `null`) | `SecuritySettingsSchema` |
 | `cash` | `cash.min_fund_cents`, `cash.movement_types`, `cash.rounding_cents` | `CashSettingsSchema` |
 | `reports` | `reports.labor_target_pct_min`, `reports.labor_target_pct_max`, `reports.low_stock_default` | `ReportsSettingsSchema` |
 | `backups` | `backups.interval_minutes`, `backups.external_path`, `backups.close_of_shift` | `BackupsSettingsSchema` |
@@ -1023,7 +1023,7 @@ Todas las señales son cálculos en vivo sobre `audit_log`; cada una devuelve `e
 
 ### 8.15 Sección 15 — Respaldos
 
-**Estado en el repo:** 🟢 Backend implementado (F2-06 + F3-04): respaldo manual/restore atómico, job automático cada `backups.interval_minutes` (default 15 min), respaldos pre/post cierre de turno, copia diaria externa con reintentos y health con advertencias; la UI de la sección queda para F4-05.
+**Estado en el repo:** 🟢 Backend implementado (F2-06 + F3-04) y UI conectada en F4-05: respaldo manual/restore atómico, job automático cada `backups.interval_minutes` (default 15 min), respaldos pre/post cierre de turno, copia diaria externa con reintentos y health con advertencias. El respaldo periódico es siempre activo (RN-BAK-01/ESP-CFG-94); la UI muestra su estado y permite configurar el respaldo al cierre de turno. El restore exige motivo y confirmación escrita `RESTORE`.
 
 **Propósito:** configurar respaldos automáticos, ejecutar respaldo manual y restaurar.
 
