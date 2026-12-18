@@ -15,5 +15,23 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["server/**/*.test.ts", "server/**/*.spec.ts", "shared/**/*.test.ts"],
+    coverage: {
+      provider: "v8",
+      all: true,
+      reporter: ["text", "json-summary"],
+      reportsDirectory: "coverage",
+      include: [
+        "server/modules/ventas/**/*.ts",
+        "server/modules/caja/**/*.ts",
+        "server/modules/inventario/**/*.ts",
+        "server/middlewares/permissions.ts",
+        "server/trpc/trpc.ts",
+        "server/modules/acceso/**/*.ts",
+        "server/pos/socketServer.ts",
+        "server/pos/socketSecurity.ts",
+        "server/pos/authHttp.ts",
+      ],
+      exclude: ["**/*.test.ts", "**/*.spec.ts"],
+    },
   },
 });

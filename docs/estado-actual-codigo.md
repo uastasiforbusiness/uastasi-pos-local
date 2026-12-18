@@ -55,11 +55,24 @@ Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F2-11:
 | Comando | Resultado en Linux |
 |---|---|
 | `pnpm check` (`tsc --noEmit`) | Verde |
-| `pnpm test` (`vitest run`) | **55 archivos y 541 pruebas verdes**, duración **39.33 s**. Incluye las 19 pruebas de F3-07 (`recovery.test.ts` 3, `httpsLocal.test.ts` 6, `securityHeaders.test.ts` 3, `desktopHardening.test.ts` 7). |
+| `pnpm test` (`vitest run`) | **56 archivos y 545 pruebas verdes**, duración **41.27 s** (18 dic 2026). Incluye las 19 pruebas de F3-07 y las 4 de F3-10 (`server/e2e/desktopRuntime.test.ts`). |
 | `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` | 11/11 verdes (1.74 s): P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24. |
 | `pnpm build` (`vite build && esbuild`) | Verde (1850 módulos; aviso de chunk >500 kB, no bloqueante). |
-| `vitest run --coverage` | No genera informe: falta `@vitest/coverage-v8` (F3-11). No se añadió la dependencia; no hay porcentaje de líneas verificado. |
+| `pnpm exec vitest run --coverage` | Verde (F3-11): **56 archivos / 545 pruebas**, **88.39 % líneas** y **76.2 % ramas** en el conjunto crítico configurado en `vitest.config.ts` (`@vitest/coverage-v8@2.1.9`). |
 | `pnpm desktop:check` | Verde (`node --check desktop/main.cjs`, 18 dic 2026). |
+
+### 6.1 Cobertura de módulos críticos (F3-11, 18 dic 2026)
+
+**Decisión: opción A.** Se agregó `@vitest/coverage-v8@2.1.9` como devDependency (misma versión que Vitest 2.1.9; no entra a runtime ni al instalador) y se configuró el reporte `v8` en `vitest.config.ts` con `all: true`, reporter `text` + `json-summary` y `include` acotado a los módulos críticos. Motivo: permite medir cobertura real y repetible en CI sin instrumentación manual; las demás opciones no daban un porcentaje verificable o exigían parsear `NODE_V8_COVERAGE`. Consecuencia: `pnpm exec vitest run --coverage` deja el reporte en `coverage/` (ignorado por git).
+
+| Módulo crítico | Cobertura de líneas | Cobertura de ramas | Archivos incluidos |
+|---|---:|---:|---|
+| **Pagos** | **92.75 %** (755/814) | 79.69 % | `server/modules/ventas/**`, `server/modules/caja/**` |
+| **Stock** | **90.52 %** (363/401) | 73.56 % | `server/modules/inventario/**` |
+| **Permisos** | **81.21 %** (268/330) | 85.57 % | `server/middlewares/permissions.ts`, `server/trpc/trpc.ts` |
+| **Auth/socket** | **87.24 %** (1532/1756) | 73.36 % | `server/modules/acceso/**`, `server/pos/socketServer.ts`, `server/pos/socketSecurity.ts`, `server/pos/authHttp.ts` |
+
+Ningún módulo crítico queda por debajo del 70 % de líneas; no se abrió ticket F3-12. Los archivos con menor cobertura son `server/trpc/trpc.ts` (78.39 % líneas) y `server/pos/socketServer.ts` (81.75 % líneas), ambos por encima del umbral.
 
 ## 7. Tabla de riesgos originales (F2)
 
@@ -70,7 +83,7 @@ Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F2-11:
 | Lastre de plantilla Manus | CERRADO | `grep __manus__` / `template.json` sin imports en código; eliminado del lockfile | F0-01 | b56dea6 |
 | Autorización por evento en socket | CERRADO | `SOCKET_EVENT_POLICY` en `server/pos/socketServer.ts:26` con roles por evento; `authorizeSocketEvent` valida rol, niega evento sin política y audita; pruebas `socketServer.test.ts` (kitchen denegado cash:open/product:save, cashier permitido order:create, headers forjados ignorados) | F2-15 | 9e50fab |
 | Idempotencia `commandId` | PARCIAL | Middleware con hash de payload (`CONFLICT` auditado), `runMutation` en routers tRPC, router `printers` y replay de `createOrder` probado (P-01/P-11); los servicios modulares no se envuelven solos y los comandos Socket `order:create`/`table:checkout`/`cash:close`/`product:save` no pasan por `processed_commands` | F2-07 | pendiente |
-| Cobertura de módulos críticos (pagos/stock/permisos) | ABIERTO | `vitest run --coverage` no ejecuta (falta `@vitest/coverage-v8`) | F3-11 | pendiente |
+| Cobertura de módulos críticos (pagos/stock/permisos) | CERRADO | F3-11 opción A: `@vitest/coverage-v8@2.1.9` en `vitest.config.ts`; Pagos 92.75 %, Stock 90.52 %, Permisos 81.21 %, Auth/socket 87.24 % de líneas (todas ≥70 %); `pnpm exec vitest run --coverage` verde con 56 archivos / 545 pruebas | F3-11 | ver `git log` F3-11 |
 
 ## 7.1 Riesgos abiertos (deuda)
 
@@ -118,5 +131,5 @@ F2 — Datos v2 y modularización queda cerrada con la aceptación de F2-11 y de
 - **F3-07 (Electron, HTTPS local y recuperación de energía, P-03/P-05/P-09):** cerrado en Linux headless; `desktop/main.cjs` con watchdog en `utilityProcess`, CSP estricta, sandbox/preload seguro, guardas de ventana/navegación, validación de sender IPC y fuses; `settings.https.enabled` (default `false`) con certificado autofirmado SAN y fallback HTTP con warning; 3 pruebas en `server/db/recovery.test.ts` (SIGKILL con transacción abierta, reinicio real de servidor y restore invalida sesiones), 6 en `httpsLocal.test.ts`, 3 en `securityHeaders.test.ts` y 7 en `desktopHardening.test.ts`. Verificación manual en Windows pendiente según `docs/architecture-local.md` §2.1.
 - **F3-08 (perfil y feature flags, P-16/P-17):** cerrado; UI sección 2 conectada a `business.profile.state/validate/configure`, override La Recaída `bar` (`kitchen.enabled=true` override + `bar.enabled=true` heredado), coherencia bloquea sin impresora y con comandas pendientes `PENDING_ORDERS_EXIST`, runtime redirige estaciones y controla `expo_ticket`, eventos `profile:changed`/`featureFlags:updated` con `from/to/actor_id` y `flags_diff/actor_id` por Socket.io a Admin/Caja/Mesero/Cocina; 11 pruebas en `server/modules/configuracion/profile.test.ts` verdes. Verificación visual de la UI pendiente en navegador.
 - **F2-17 (menor):** la UI de cobro aún no captura el efectivo entregado; el dominio sí acepta `cashTenderedCents`.
-- **F3-11:** cobertura sin proveedor `@vitest/coverage-v8`; no hay porcentaje de líneas.
+- **F3-11:** cerrado con `@vitest/coverage-v8@2.1.9` (devDependency) y reporte `v8` en `vitest.config.ts`; cobertura de líneas por módulo crítico en §6.1, todos ≥70 %.
 - **F0-02:** driver/empaquetado pendiente de entorno Windows; `node scripts/check-sqlite.mjs` verde en Linux.
