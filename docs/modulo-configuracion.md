@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.5 — Aprobado |
+| **Versión** | 1.6 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
-| **Documento padre** | `docs/reglas.md` v1.10 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
+| **Documento padre** | `docs/reglas.md` v1.11 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
 | **Documentos relacionados** | `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
@@ -665,34 +665,37 @@ La migración se ejecuta en la **Fase F2** de la hoja de ruta del Documento Maes
 
 ### 8.3 Sección 3 — Activación inicial (onboarding)
 
-**Estado en el repo:** 🟡 Parcial (bloqueo por `setupCompleted` + PIN admin + `setup:complete`)
+**Estado en el repo:** ✅ Implementado (F3-05: checklist de 7 ítems, guards `ONBOARDING_INCOMPLETE`, bypass auditado, modo consulta y purga del PIN)
 
-**Propósito:** guiar la configuración mínima obligatoria antes de operar por primera vez. Bloquea el POS, Caja e Inventario hasta completarla (`RN-CFG-01`).
+**Propósito:** guiar la configuración mínima obligatoria antes de operar por primera vez. Bloquea el POS, Caja, Inventario y Mesas hasta completarla (`RN-CFG-01`).
 
-**Checklist guiado:**
+**Checklist guiado (7 ítems):**
 
-| # | Ítem | Validación | Bloquea operación |
+| # | Ítem | Validación real | Bloquea operación |
 |---|---|---|---|
-| 1 | Negocio y PIN de admin definidos | `settings.business.name` presente + `employees` con rol admin y `pin_hash` no nulo; PINs iniciales únicos entre sí y distintos del PIN de admin | ✅ |
-| 2 | Al menos un usuario de Caja | `employees` con rol `cashier` activo | ✅ |
-| 3 | Al menos un usuario de estación de producción activa (Cocina **o** Barra, según perfil/overrides) | `employees` con rol `kitchen` activo (no existe rol `bar`: el rol `kitchen` cubre ambas estaciones) | ✅ |
-| 4 | Estaciones activas con impresora asignada | ruta primaria `priority=0` para cada estación activa (`kitchen`, `bar`, `cashier`, `expo` según features) | ✅ si (`kitchen.enabled` o `bar.enabled`) y `no_printer_mode=false` |
-| 5 | IVA validado | `settings.tax.iva_rate` presente y ≥ 0 | ✅ |
-| 6 | Test print por impresora activa *(o modo "Solo KDS / Sin impresora" auditado)* | `print_jobs` con `document_type='test_print'` y `status='done'` por cada impresora activa, o `onboarding.no_printer_mode=true` confirmado por Admin | ✅ |
-| 7 | Respaldos automáticos activados | `settings.backups.interval_minutes` > 0 y `external_path` presente | ❌ (advertencia, no bloquea) |
+| 1 | Perfil de negocio configurado | Perfil activo y `settings.business.name` no vacío (`ESP-CFG-29`) | ✅ |
+| 2 | Al menos un empleado admin con PIN | `employees` activo con rol `admin` y `pin_hash` no vacío | ✅ |
+| 3 | Al menos una impresora configurada *(o modo Solo KDS)* | Impresora activa en `printers`, o `onboarding.no_printer_mode=true` | ✅ |
+| 4 | Al menos una categoría y un producto | Categoría activa y producto activo en Catálogo | ✅ |
+| 5 | Al menos una zona/mesa o delivery configurado | Zona o mesa activa en Mesas, o zona de delivery activa | ✅ |
+| 6 | Al menos un método de pago activo | `payment_methods` con al menos un método `active=1` | ✅ |
+| 7 | Test print exitoso o modo "Solo KDS" aceptado | `print_jobs` con `document_type='test_print'` y `status='done'`, o `onboarding.no_printer_mode=true` confirmado por Admin | ✅ |
 
 **Reglas:**
 
-- **ESP-CFG-36**: El onboarding **DEBE** estar completo para habilitar POS, Caja, Inventario y Mesas (`RN-CFG-01`). Sin completarlo, solo se permite acceso a esta sección.
-- **ESP-CFG-37**: El PIN de activación inicial es desechable y **DEBE** purgarse de disco al completar el paso 1 (`RN-CFG-02`).
-- **ESP-CFG-38**: El checklist **NO DEBE** permitir saltos: los ítems bloqueantes se completan en orden. En el paso 6, para pruebas o contingencia sin impresora física, el Admin **PUEDE** activar explícitamente `onboarding.no_printer_mode=true` (registrado en `audit_log` con motivo, `RN-CFG-04`).
-- **ESP-CFG-39**: Una vez completo el onboarding, la sección queda en modo **consulta** para el admin (no se puede reabrir). Para re-configurar, se usa cada sección individual.
+- **ESP-CFG-36**: El onboarding **DEBE** estar completo para habilitar POS, Caja, Inventario y Mesas (`RN-CFG-01`). Los endpoints operativos responden `ONBOARDING_INCOMPLETE`; la UI puede bloquear, pero el servidor valida.
+- **ESP-CFG-37**: El PIN de activación inicial es desechable y **DEBE** purgarse de disco al completar el onboarding o al cambiar el PIN (`RN-CFG-02`). La purga deja un marcador sin secretos y audita `initial_pin_purged`.
+- **ESP-CFG-38**: El checklist **NO DEBE** permitir saltos: los ítems bloqueantes se completan en orden y con validación real. Para pruebas o contingencia sin impresora física, el Admin **PUEDE** activar explícitamente `onboarding.no_printer_mode=true` con motivo obligatorio (auditoría `action='onboarding_bypass'` con motivo, actor y timestamp, `RN-CFG-04`). El bypass satisface los ítems 3 y 7 y libera KDS sin impresora; el fallback papel de F3-03 sigue activo.
+- **ESP-CFG-39**: Una vez completo el onboarding (`onboarding.completed_at`), la sección queda en modo **consulta** para el admin: las mutaciones responden `CONFLICT` y se usa cada sección individual para re-configurar.
 - **ESP-CFG-40**: El onboarding **PUEDE** repetirse en instalaciones nuevas; en instalaciones existentes no.
+- **ESP-CFG-41**: Al completar se emite `onboarding:completed` (`{ completedAt, noPrinterMode }`) solo a Admin; `getOnboardingStatus` devuelve `{ completedAt, completed, readOnly, checklist, noPrinterMode }`.
 
-**Criterios de aceptación (`P-15`):**
+**Criterios de aceptación (`P-15`, `P-23`, `P-29`):**
 
-- Instalación nueva sin onboarding completo → POS/Caja/Inventario bloqueados con mensaje "Configure el sistema antes de operar".
-- Onboarding completo (con test print verde o modo "Solo KDS" auditado) → acceso liberado.
+- Instalación nueva sin onboarding completo → POS/Caja/Inventario/Mesas bloqueados con `ONBOARDING_INCOMPLETE` y mensaje "Configure el sistema antes de operar".
+- Onboarding completo (con las 7 validaciones, test print `done` o modo "Solo KDS" auditado) → acceso liberado.
+- Estación activa sin impresora asignada → no permite guardar salvo `onboarding.no_printer_mode=true` (`P-23`).
+- Desactivar una estación con comandas abiertas → `STATION_IN_USE` (`P-29`).
 
 ---
 
@@ -1067,7 +1070,8 @@ business.featureFlags.list(input: { profileId?: string }): FeatureFlag[]
 business.featureFlags.set(input: { key: string; profileId: string; enabled: boolean; commandId: string }): { ok: true }
 business.featureFlags.validate(input: { key: string; profileId: string; enabled: boolean }): { valid: boolean; errors: string[] }
 
-business.onboarding.status(): ChecklistItem[]
+business.onboarding.status(): { completedAt: string | null; completed: boolean; readOnly: boolean; checklist: ChecklistItem[]; noPrinterMode: boolean }
+business.onboarding.complete(input: { commandId: string }): { ok: true; status: OnboardingStatus }
 business.onboarding.completeStep(input: { stepId: number; commandId: string }): { ok: true }
 business.onboarding.enableNoPrinterMode(input: { reason: string; commandId: string }): { ok: true }
 ```
@@ -1216,6 +1220,7 @@ Todos los eventos llevan `eventId`, `commandId`, `deviceId`, `actor`, `timestamp
 | `printer:statusChanged` | Worker de impresión | Caja, Admin | `printerId`, `status`, `error` |
 | `print:jobUpdated` | Worker de impresión | Caja, Admin | `jobId`, `printerId`, `status`, `error` |
 | `onboarding:statusChanged` | Server | Admin | `checklist`, `commandId` |
+| `onboarding:completed` | Server | Admin | `completedAt`, `noPrinterMode`, `commandId` |
 | `backup:completed` | Server | Admin | `fileId`, `size`, `durationMs` |
 | `auth:expired` | Server | Estación afectada / todas | `reason` (`idle`/`logout`/`backup_restore`) |
 | `audit:fraudAlert` | Server | Admin | `alertId`, `type`, `severity` |
@@ -1468,6 +1473,7 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 | 1.0 | 18 dic 2026 | Gabriele Grasso | Borrador inicial para aprobación |
 | 1.1 | 18 dic 2026 | Gabriele Grasso | Alineación completa con `docs/reglas.md` v1.2: fronteras `RT-11/RT-12` (routers tRPC delgados + delegación a `service.ts`), permisos estrictos para Cajero en Delivery/Caja, idempotencia compuesta en `print_jobs` + `processed_commands`, `codepage` y `supports_dle_eot` en impresoras, bypass auditado "Solo KDS" en onboarding, redacción de secretos en `audit_log`, unificación de eventos/referencias y cierre de decisiones `D-01..D-08`. Normalización de valores canónicos (`restaurante`/`bar`/`taqueria`/`cafeteria`, `kitchen`/`bar`, `printers` con estaciones `kitchen`/`bar`/`cashier`/`expo`), `feature_flags` por `(key, profile_id)` y `printer_routes` por estación + override de categoría |
 | 1.2 | 18 dic 2026 | Gabriele Grasso | Alineación con `docs/reglas.md` v1.4: idempotencia rechaza `commandId` reutilizado con payload distinto (`CONFLICT` + auditoría), cliente genera/preserva `commandId` desde el primer intento y en producción la identidad tRPC solo viene del Bearer token de sesión |
+| 1.6 | 18 dic 2026 | Buffy | F3-05: checklist de onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" con motivo y auditoría `onboarding_bypass`, purga del PIN inicial al completar o cambiar PIN, modo consulta tras completar, evento `onboarding:completed`, y reglas P-23/P-29 en perfil/estaciones |
 
 **Instrucciones de versionado:**
 

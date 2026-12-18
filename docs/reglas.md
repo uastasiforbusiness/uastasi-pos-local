@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.10 — Final |
+| **Versión** | 1.11 — Final |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -454,9 +454,9 @@ received/preparing/ready → cancelled
 ### 6.11 Configuración, perfiles y activación 🟡
 
 - **RN-CFG-01**: Instalación nueva **bloqueada hasta activación**: PIN de admin definido + al menos un usuario de Caja y uno de estación productiva activa (rol `kitchen`, que cubre Cocina y Barra; no existe rol `bar`); los PIN iniciales deben ser distintos entre sí y del PIN de admin; sin PINes predeterminados en producción (ya existe ✅).
-- **RN-CFG-02**: El PIN de activación inicial es desechable y se purga de disco al completar el setup (ya existe en Electron ✅).
+- **RN-CFG-02**: El PIN de activación inicial es desechable y se purga de disco al completar el onboarding o al cambiar/restablecer el PIN de un empleado; la purga deja un marcador sin secretos y audita `initial_pin_purged`.
 - **RN-CFG-03**: Perfiles por giro (`restaurante`/`bar`/`taqueria`/`cafeteria`) definen zonas, defaults y navegación, junto con `feature_flags` que admiten overrides independientes por perfil (ej. activar `kitchen.enabled=true` dentro del perfil `bar` sin cambiar de perfil, D-05).
-- **RN-CFG-04**: Checklist de go-live por tipo de negocio: categorías→estaciones, impuestos validados, **test print por impresora activa** (admitiendo confirmación explícita y auditada de Admin en modo "Solo KDS / Sin impresoras" para pruebas o contingencia), y arranque en servicio de baja demanda con personal entrenado en bump/recall [5][4].
+- **RN-CFG-04**: Checklist de go-live de 7 ítems: perfil configurado, admin con PIN, impresora (o modo "Solo KDS"), categoría y producto, zona/mesa o delivery, método de pago activo y **test print exitoso** (o bypass "Solo KDS" con motivo obligatorio y auditoría `onboarding_bypass` con motivo, actor y timestamp). El bypass libera la operación sin impresora y mantiene el fallback papel de KDS.
 - **RN-CFG-05**: IP LAN del server fija (reserva DHCP); la dirección de estaciones se muestra en el panel de servidor (ya existe ✅).
 
 **Defaults de `feature_flags` por perfil (canónico):**
@@ -580,6 +580,7 @@ Todo evento lleva `eventId`, `commandId`, `deviceId`, `actor`, `timestamp` y nú
 | `tables:updated` | Server | Mesero, Caja, Admin | `zoneId`, `tableId`, `action` |
 | `employees:updated` | Server | Caja, Admin | `employeeId`, `action` |
 | `onboarding:statusChanged` | Server | Admin | `checklist`, `commandId` |
+| `onboarding:completed` | Server | Admin | `completedAt`, `noPrinterMode`, `commandId` |
 | `backup:completed` | Server | Admin | `fileId`, `size`, `durationMs` |
 | `restore:completed` | Server | Admin | `fileId`, `invalidatedSessions`, `size` |
 | `audit:fraudAlert` | Server | Admin | `alertId`, `type`, `severity` |
@@ -740,7 +741,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.8 | 18 dic 2026 | F3-02: `RN-KDS-06` implementada: `kds_acks` persiste watermark por pantalla, `kds:ack { screenId, lastSeq }` idempotente/no-op si retrocede, `event_outbox` almacena eventos con `seq` global y `state:request { lastSeq?, screenId? }` entrega snapshot + replay `seq > lastSeq` (nunca `seq ≤ ack`, filtrado por rol/estación); `orders.status_seq` marca cambios de estado; cliente deduplica por `seq` |
 | 1.9 | 18 dic 2026 | F3-03: `RN-KDS-08` implementada: presencia KDS por heartbeat/ack en `kds_acks.updated_at` y sockets activos, `kds:heartbeat`, umbral `kds.offline_threshold_seconds` (default 90 s), fallback `order_delta` idempotente con aviso `kds:fallback_activated` a Caja/Admin, auditoría `kds:fallback_activated` con `station_id` y comportamiento `missing_printer` documentado |
 | 1.10 | 18 dic 2026 | F3-04: `RN-BAK-01/02/03` completadas: job automático cada `backups.interval_minutes` (default 15 min) con `wal_checkpoint(TRUNCATE)` + copia verificada `auto-<timestamp>.db`, reintentos con backoff y ejecución de pendiente al arrancar; respaldos `pre-close`/`post-close` al cierre de turno; copia diaria atómica a `external_path` con advertencia/reintento; health reporta DB, cola de impresión, última migración v2, respaldos local/auto/externo >24 h como advertencia; `restore:completed` y preservación `.bak` antes del swap |
+| 1.11 | 18 dic 2026 | F3-05: onboarding de 7 ítems con validaciones reales, bloqueo `ONBOARDING_INCOMPLETE` en POS/Caja/Inventario/Mesas, bypass "Solo KDS" auditado (`onboarding_bypass`), purga del PIN inicial, modo consulta tras completar, evento `onboarding:completed`, P-23 (estación activa sin impresora) y P-29 (estación con comandas abiertas `STATION_IN_USE`); `RN-CFG-02/04` actualizadas |
 
 ---
 
-*Fin del documento v1.10. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.11. Toda modificación se versiona aquí antes de tocarse el código.*

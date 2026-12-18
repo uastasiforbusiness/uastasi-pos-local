@@ -1,6 +1,6 @@
 # Eventos de dominio y contratos Socket.io
 
-**Versión:** 1.2 · **Fecha:** 18 dic 2026
+**Versión:** 1.3 · **Fecha:** 18 dic 2026
 
 **Fuentes normativas:** `docs/reglas.md` §8 (contratos de eventos), §6.14 (tiempo real), §7 (permisos); `docs/esquema-v2.md` §4 (contratos Socket.io); `docs/contratos-modulos.md` (dependencias entre módulos).
 
@@ -36,6 +36,7 @@ Este documento fija **nombres, emisores, payloads, consumidores y roles** de los
 | `tables:updated` | Mesas | `EventEnvelope & { zoneId?, tableId, action: create \| update \| deactivate \| move }` | Mesas, Comandas, Caja, Admin | `waiter`, `cashier`, `admin` |
 | `employees:updated` | Personal | `EventEnvelope & { employeeId, action: create \| update \| deactivate }` | Personal, Caja, Admin | `cashier`, `admin` |
 | `onboarding:statusChanged` | Configuración | `EventEnvelope & { checklist }` | Configuración, Admin | `admin` |
+| `onboarding:completed` | Configuración | `EventEnvelope & { completedAt, noPrinterMode }` | Configuración, Admin | `admin` |
 | `backup:completed` | Respaldos | `EventEnvelope & { fileId, size, durationMs }` | Respaldos, Admin | `admin` |
 | `restore:completed` | Respaldos | `EventEnvelope & { fileId, invalidatedSessions, size }` | Respaldos, Admin | `admin` |
 | `audit:fraudAlert` | Auditoría | `EventEnvelope & { alertId, type, severity: low \| medium \| high \| critical }` | Auditoría, Admin | `admin` |

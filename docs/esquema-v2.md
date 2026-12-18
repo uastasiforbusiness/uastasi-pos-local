@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/esquema-v2.md` |
-| **Versión** | 1.4 — Aprobado para F2/F3 |
+| **Versión** | 1.5 — Aprobado para F2/F3 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.10 (§5, §8, §0.1) |
-| **Documentos relacionados** | `docs/modulo-configuracion.md` v1.2 · `docs/modulo-impresion.md` |
+| **Documento padre** | `docs/reglas.md` v1.11 (§5, §8, §0.1) |
+| **Documentos relacionados** | `docs/modulo-configuracion.md` v1.6 · `docs/modulo-impresion.md` |
 
 ---
 
@@ -600,6 +600,7 @@ Mientras el store legado siga escribiendo `pos_state`, las tablas v2 pueden qued
 | `tables:updated` | `{ eventId, commandId, deviceId, actor, timestamp, seq, zoneId?, tableId, action: 'create' \| 'update' \| 'deactivate' \| 'move' }` | Mesero, caja, admin |
 | `employees:updated` | `{ eventId, commandId, deviceId, actor, timestamp, seq, employeeId, action }` | Caja, admin |
 | `onboarding:statusChanged` | `{ eventId, commandId, deviceId, actor, timestamp, seq, checklist }` | Admin |
+| `onboarding:completed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, completedAt, noPrinterMode }` | Admin |
 | `backup:completed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, fileId, size, durationMs }` | Admin |
 | `restore:completed` | `{ eventId, commandId, deviceId, actor, timestamp, seq, fileId, invalidatedSessions, size }` | Admin |
 | `audit:fraudAlert` | `{ eventId, commandId, deviceId, actor, timestamp, seq, alertId, type, severity }` | Admin |
@@ -695,3 +696,4 @@ SELECT status, COUNT(*) FROM print_jobs GROUP BY status;
 | 1.1 | 18 dic 2026 | Protocolo de re-migración endurecido: no-op por hash, `--force` en `diverged`/`not_ready`, respaldo `.bak` verificado, logs de tablas/hash, dedupe del ajuste de stock; conflicto de `commandId` por payload y frontera de dinero legado (`F2-16`) documentados |
 | 1.2 | 18 dic 2026 | F3-02: contrato `kds:ack` con roles `admin`/`kitchen` y watermark persistido; `state:request` acepta `{ lastSeq?, screenId? }` y entrega snapshot + replay `seq > lastSeq` desde `event_outbox` sin re-emitir `seq ≤ ack`; `order:statusChanged` incluye `statusSeq?` |
 | 1.3 | 18 dic 2026 | F3-03: `settings.category` admite `kds` (umbral `kds.offline_threshold_seconds`, default 90 s); `kds_acks` documenta filas de heartbeat `kds:station:<station>`; contratos `kds:heartbeat` (cliente→server) y `kds:fallback_activated` (server→Caja/Admin) |
+| 1.5 | 18 dic 2026 | F3-05: contrato `onboarding:completed` (Admin) y `business.onboarding.status` con checklist de 7 ítems, `readOnly` y `noPrinterMode`; `business.onboarding.complete` añadido |
