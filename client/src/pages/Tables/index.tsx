@@ -1,4 +1,4 @@
-import { ChevronRight, MapPinned } from "lucide-react";
+import { ArrowRightLeft, ChevronRight, MapPinned, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { formatMoney } from "@shared/money";
 import type { PaymentAllocation, PaymentMethod, Role } from "@shared/types";
@@ -7,8 +7,13 @@ import { SectionIntro } from "@/components/pos/Primitives";
 import { newCommandId } from "@/lib/commandId";
 import { PAYMENT_LABELS, ORDER_STATUS_LABELS } from "@/lib/posFormat";
 import { orderTotalsCents } from "@/lib/posTotals";
-import { requestPos } from "@/lib/posSocket";
 import { trpc } from "@/lib/trpc";
+
+function readableError(cause: unknown, fallback: string): string {
+  if (!(cause instanceof Error)) return fallback;
+  const stripped = cause.message.replace(/^[A-Z_]+:\s*/, "").trim();
+  return stripped || cause.message || fallback;
+}
 
 export default function TablesView({
   role,
@@ -23,11 +28,15 @@ export default function TablesView({
   const zonesQuery = trpc.tables.zones.list.useQuery({}, { retry: false });
   const ordersQuery = trpc.orders.list.useQuery({ openOnly: true, limit: 500 }, { retry: false });
   const registerSale = trpc.sales.register.useMutation();
+  const transferMutation = trpc.tables.transfer.useMutation();
   const utils = trpc.useUtils();
 
   const [methods, setMethods] = useState<Record<string, PaymentMethod>>({});
-  const [transferTargets, setTransferTargets] = useState<Record<string, string>>({});
   const [dialog, setDialog] = useState<{ tableId: string; totalCents: number } | null>(null);
+  const [detailTableId, setDetailTableId] = useState<string | null>(null);
+  const [transferFromId, setTransferFromId] = useState<string | null>(null);
+  const [transferTargetId, setTransferTargetId] = useState("");
+  const [transferError, setTransferError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const tables = tablesQuery.data ?? [];
@@ -37,8 +46,39 @@ export default function TablesView({
     () => new Map(zones.map(zone => [zone.id, zone.name])),
     [zones],
   );
+  const tableLabel = (table: { name: string | null; number: string }) =>
+    table.name?.trim() || `Mesa ${table.number}`;
+  const statusOf = (table: (typeof tables)[number]) =>
+    table.status ?? (openOrders.some(order => order.tableId === table.id) ? "occupied" : "free");
 
   const canCheckout = role === "admin" || role === "cashier";
+  const canTransfer = role === "admin" || role === "cashier" || role === "waiter";
+
+  const zoneGroups = useMemo(() => {
+    const ids: string[] = [];
+    for (const zone of zones) if (!ids.includes(zone.id)) ids.push(zone.id);
+    for (const table of tables) if (!ids.includes(table.zoneId)) ids.push(table.zoneId);
+    return ids
+      .map(zoneId => ({
+        zoneId,
+        name: zoneName.get(zoneId) ?? zoneId,
+        tables: tables.filter(table => table.zoneId === zoneId),
+      }))
+      .filter(group => group.tables.length > 0);
+  }, [tables, zones, zoneName]);
+
+  const detailTable = detailTableId ? tables.find(table => table.id === detailTableId) ?? null : null;
+  const transferSource = transferFromId ? tables.find(table => table.id === transferFromId) ?? null : null;
+  const freeTargets = transferSource
+    ? tables.filter(table => table.id !== transferSource.id && statusOf(table) === "free")
+    : [];
+
+  function openTransfer(tableId: string) {
+    setDetailTableId(null);
+    setTransferFromId(tableId);
+    setTransferTargetId("");
+    setTransferError(null);
+  }
 
   async function settleTable(
     tableId: string,
@@ -56,24 +96,34 @@ export default function TablesView({
         ...(method === "mixed" ? { payments } : {}),
       });
       setDialog(null);
+      setDetailTableId(null);
       await utils.invalidate();
       notify("Mesa cobrada y cerrada.");
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "No se pudo cobrar la mesa.");
+      notify(readableError(cause, "No se pudo cobrar la mesa."));
     } finally {
       setBusy(false);
     }
   }
 
-  async function transfer(fromTableId: string, toTableId: string) {
-    if (!toTableId) return;
+  async function transfer() {
+    if (!transferSource || !transferTargetId) return;
     setBusy(true);
+    setTransferError(null);
     try {
-      await requestPos("table:transfer", { fromTableId, toTableId });
+      await transferMutation.mutateAsync({
+        commandId: newCommandId(),
+        fromTableId: transferSource.id,
+        toTableId: transferTargetId,
+      });
       await utils.invalidate();
       notify("Comandas transferidas a la mesa seleccionada.");
+      setTransferFromId(null);
+      setTransferTargetId("");
     } catch (cause) {
-      notify(cause instanceof Error ? cause.message : "No se pudo transferir la comanda.");
+      const message = readableError(cause, "No se pudo transferir la comanda.");
+      setTransferError(message);
+      notify(message);
     } finally {
       setBusy(false);
     }
@@ -84,34 +134,49 @@ export default function TablesView({
       <SectionIntro
         eyebrow="Mapa de planta"
         title="Mesas y comandas"
-        description="Abre, transfiere y cobra mesas; el pago mixto conserva el desglose en centavos de efectivo y tarjeta."
+        description="Consulta la ocupación derivada de las comandas, abre una mesa, transfiere comandas a una mesa libre y cobra; el pago mixto conserva el desglose en centavos."
       />
-      <div className="table-zones">
-        {Array.from(new Set(tables.map(table => table.zoneId))).map(zoneId => (
-          <section key={zoneId} className="zone-block">
-            <div className="zone-heading">
-              <MapPinned size={18} />
-              <h3>{zoneName.get(zoneId) ?? zoneId}</h3>
-            </div>
-            <div className="table-grid">
-              {tables
-                .filter(table => table.zoneId === zoneId)
-                .map(table => {
+      {zoneGroups.length === 0 ? (
+        <div className="empty-note">No hay mesas activas configuradas.</div>
+      ) : (
+        <div className="table-zones">
+          {zoneGroups.map(group => (
+            <section key={group.zoneId} className="zone-block">
+              <div className="zone-heading">
+                <MapPinned size={18} />
+                <h3>{group.name}</h3>
+              </div>
+              <div className="table-grid">
+                {group.tables.map(table => {
                   const tableOrders = openOrders.filter(order => order.tableId === table.id);
                   const totals = orderTotalsCents(tableOrders);
-                  const status = table.status ?? (tableOrders.length ? "occupied" : "free");
-                  const freeTables = tables.filter(
-                    candidate =>
-                      candidate.id !== table.id && (candidate.status ?? "free") === "free",
-                  );
+                  const status = statusOf(table);
                   const selectedMethod = methods[table.id] ?? "cash";
+                  const occupied = status === "occupied";
                   return (
-                    <article className={`table-card ${status}`} key={table.id}>
+                    <article
+                      className={`table-card ${status}`}
+                      key={table.id}
+                      role={occupied ? "button" : undefined}
+                      tabIndex={occupied ? 0 : undefined}
+                      style={occupied ? { cursor: "pointer" } : undefined}
+                      onClick={occupied ? () => setDetailTableId(table.id) : undefined}
+                      onKeyDown={
+                        occupied
+                          ? event => {
+                              if (event.key === "Enter" || event.key === " ") {
+                                event.preventDefault();
+                                setDetailTableId(table.id);
+                              }
+                            }
+                          : undefined
+                      }
+                    >
                       <div className="table-card-head">
                         <span className="table-state" />
                         <div>
-                          <p>{status === "occupied" ? "En servicio" : "Disponible"}</p>
-                          <h4>{table.name ?? `Mesa ${table.number}`}</h4>
+                          <p>{occupied ? "En servicio" : "Disponible"}</p>
+                          <h4>{tableLabel(table)}</h4>
                         </div>
                         <span>{table.capacity} pax</span>
                       </div>
@@ -120,7 +185,7 @@ export default function TablesView({
                           <div className="table-orders">
                             {tableOrders.map(order => (
                               <span key={order.id}>
-                                {order.station === "bar" ? "Bar" : "Cocina"} ·{" "}
+                                {order.code} · {order.station === "bar" ? "Bar" : "Cocina"} ·{" "}
                                 {ORDER_STATUS_LABELS[order.status]}
                               </span>
                             ))}
@@ -130,7 +195,7 @@ export default function TablesView({
                             <b>{formatMoney(totals.totalCents)}</b>
                           </div>
                           {canCheckout && (
-                            <div className="table-actions">
+                            <div className="table-actions" onClick={event => event.stopPropagation()}>
                               <select
                                 value={selectedMethod}
                                 onChange={event =>
@@ -163,33 +228,14 @@ export default function TablesView({
                               </button>
                             </div>
                           )}
-                          {freeTables.length > 0 && (
-                            <div className="table-transfer">
-                              <select
-                                value={transferTargets[table.id] ?? ""}
-                                onChange={event =>
-                                  setTransferTargets({
-                                    ...transferTargets,
-                                    [table.id]: event.target.value,
-                                  })
-                                }
-                              >
-                                <option value="">Mover a mesa libre</option>
-                                {freeTables.map(candidate => (
-                                  <option key={candidate.id} value={candidate.id}>
-                                    {candidate.name ?? `Mesa ${candidate.number}`} ·{" "}
-                                    {zoneName.get(candidate.zoneId) ?? candidate.zoneId}
-                                  </option>
-                                ))}
-                              </select>
+                          {canTransfer && (
+                            <div className="table-transfer" onClick={event => event.stopPropagation()}>
                               <button
                                 className="tiny-button"
-                                disabled={!transferTargets[table.id] || busy}
-                                onClick={() =>
-                                  void transfer(table.id, transferTargets[table.id]!)
-                                }
+                                disabled={busy}
+                                onClick={() => openTransfer(table.id)}
                               >
-                                Transferir
+                                <ArrowRightLeft size={13} /> Transferir mesa
                               </button>
                             </div>
                           )}
@@ -197,17 +243,188 @@ export default function TablesView({
                       ) : (
                         <div className="table-empty">Sin comandas activas</div>
                       )}
-                      <button className="table-open-button" onClick={() => onOpenTable(table.id)}>
-                        {status === "occupied" ? "Añadir a comanda" : "Abrir mesa"}
+                      <button
+                        className="table-open-button"
+                        onClick={event => {
+                          event.stopPropagation();
+                          onOpenTable(table.id);
+                        }}
+                      >
+                        {occupied ? "Añadir a comanda" : "Abrir mesa"}
                         <ChevronRight size={16} />
                       </button>
                     </article>
                   );
                 })}
+              </div>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {detailTable && (() => {
+        const tableOrders = openOrders.filter(order => order.tableId === detailTable.id);
+        const totals = orderTotalsCents(tableOrders);
+        const label = tableLabel(detailTable);
+        return (
+          <div
+            className="payment-dialog-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label={`Comanda de ${label}`}
+          >
+            <section className="payment-dialog">
+              <div className="payment-dialog-head">
+                <div>
+                  <p className="eyebrow">Comanda abierta</p>
+                  <h2>{label}</h2>
+                  <span>
+                    {zoneName.get(detailTable.zoneId) ?? detailTable.zoneId} · Consumo pendiente{" "}
+                    <b>{formatMoney(totals.totalCents)}</b>
+                  </span>
+                </div>
+                <button
+                  className="clear-cart"
+                  onClick={() => setDetailTableId(null)}
+                  aria-label="Cerrar comanda de mesa"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="payment-rows">
+                {tableOrders.length === 0 ? (
+                  <p className="empty-note">La mesa no tiene comandas abiertas.</p>
+                ) : (
+                  tableOrders.map(order => (
+                    <div key={order.id} className="rounded-lg border border-[var(--line)] p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <b>{order.code}</b>
+                        <span className="text-xs text-[var(--muted)]">
+                          {order.station === "bar" ? "Barra" : "Cocina"} ·{" "}
+                          {ORDER_STATUS_LABELS[order.status]}
+                        </span>
+                      </div>
+                      <ul className="mt-2 space-y-1 text-xs text-[var(--muted)]">
+                        {order.items.map(item => (
+                          <li key={item.id}>
+                            {item.qty} × {item.name}
+                            {item.note ? ` · ${item.note}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  ))
+                )}
+              </div>
+              <div className="dialog-actions">
+                <button
+                  className="outline-button"
+                  onClick={() => {
+                    const tableId = detailTable.id;
+                    setDetailTableId(null);
+                    onOpenTable(tableId);
+                  }}
+                >
+                  Añadir a comanda
+                </button>
+                {canTransfer ? (
+                  <button
+                    className="primary-button"
+                    disabled={busy}
+                    onClick={() => openTransfer(detailTable.id)}
+                  >
+                    <ArrowRightLeft size={15} /> Transferir mesa
+                  </button>
+                ) : null}
+              </div>
+            </section>
+          </div>
+        );
+      })()}
+
+      {transferSource && (
+        <div
+          className="payment-dialog-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Transferir mesa ${tableLabel(transferSource)}`}
+        >
+          <section className="payment-dialog" style={{ width: "min(520px, 100%)" }}>
+            <div className="payment-dialog-head">
+              <div>
+                <p className="eyebrow">Transferencia de comandas</p>
+                <h2>Transferir {tableLabel(transferSource)}</h2>
+                <span>Solo se muestran mesas libres activas como destino.</span>
+              </div>
+              <button
+                className="clear-cart"
+                onClick={() => {
+                  setTransferFromId(null);
+                  setTransferTargetId("");
+                  setTransferError(null);
+                }}
+                aria-label="Cerrar transferencia"
+              >
+                <X size={18} />
+              </button>
+            </div>
+            <div className="mt-4 space-y-3">
+              {freeTargets.length === 0 ? (
+                <p className="empty-note">No hay mesas libres disponibles para recibir la comanda.</p>
+              ) : (
+                <label className="block space-y-1 text-xs">
+                  <span className="text-[var(--muted)]">Mesa destino</span>
+                  <select
+                    className="field-control"
+                    value={transferTargetId}
+                    onChange={event => {
+                      setTransferTargetId(event.target.value);
+                      setTransferError(null);
+                    }}
+                  >
+                    <option value="">Selecciona una mesa libre</option>
+                    {freeTargets.map(candidate => (
+                      <option key={candidate.id} value={candidate.id}>
+                        {tableLabel(candidate)} · {zoneName.get(candidate.zoneId) ?? candidate.zoneId} ·{" "}
+                        {candidate.capacity} pax
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+              {transferError ? (
+                <p
+                  role="alert"
+                  className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700"
+                >
+                  {transferError}
+                </p>
+              ) : null}
+            </div>
+            <div className="dialog-actions mt-5">
+              <button
+                className="outline-button"
+                disabled={busy}
+                onClick={() => {
+                  setTransferFromId(null);
+                  setTransferTargetId("");
+                  setTransferError(null);
+                }}
+              >
+                Cancelar
+              </button>
+              <button
+                className="primary-button"
+                disabled={busy || !transferTargetId || freeTargets.length === 0}
+                onClick={() => void transfer()}
+              >
+                {busy ? "Transfiriendo…" : "Transferir"}
+              </button>
             </div>
           </section>
-        ))}
-      </div>
+        </div>
+      )}
+
       {dialog && (
         <SplitPaymentDialog
           title="Cobro dividido de mesa"

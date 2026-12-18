@@ -27,6 +27,19 @@ export type MesasEvent = {
 
 export type MesasEventListener = (event: MesasEvent) => void;
 
+const globalListeners = new Set<MesasEventListener>();
+
+/**
+ * Suscribe el adaptador de Tiempo Real (Socket.io) a los eventos del módulo.
+ * El servicio sigue sin conocer Socket.io; el composition root conecta ambos.
+ */
+export function subscribeMesasEvents(listener: MesasEventListener): () => void {
+  globalListeners.add(listener);
+  return () => {
+    globalListeners.delete(listener);
+  };
+}
+
 /**
  * Emisor tipado del módulo. El servicio solo lo invoca; los consumidores se
  * conectan por listener (el outbox/gateway es de Tiempo Real, F2-08).
@@ -34,7 +47,12 @@ export type MesasEventListener = (event: MesasEvent) => void;
 export class MesasEventEmitter {
   constructor(private readonly listener?: MesasEventListener) {}
 
+  private dispatch(event: MesasEvent): void {
+    this.listener?.(event);
+    for (const listener of Array.from(globalListeners)) listener(event);
+  }
+
   tablesUpdated(payload: TablesUpdatedPayload): void {
-    this.listener?.({ type: MesasEvents.TablesUpdated, payload });
+    this.dispatch({ type: MesasEvents.TablesUpdated, payload });
   }
 }

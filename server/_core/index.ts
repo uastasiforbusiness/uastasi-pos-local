@@ -10,6 +10,7 @@ import { LocalPosStore } from "../pos/store";
 import { publishServerEvent, registerPosSocket } from "../pos/socketServer";
 import { RespaldosEvents, RespaldosEventEmitter } from "../modules/respaldos/events";
 import { subscribeConfiguracionEvents } from "../modules/configuracion/events";
+import { subscribeMesasEvents } from "../modules/mesas/events";
 import { startAutomaticBackupScheduler } from "../modules/respaldos/service";
 import { createPinLoginHandler } from "../pos/authHttp";
 import {
@@ -101,6 +102,10 @@ export async function startServer() {
   const unsubscribeConfigEvents = subscribeConfiguracionEvents((event) => {
     publishServerEvent(io, posStore, event.type, event.payload as unknown as Record<string, unknown>);
   });
+  // F4-01: eventos de Mesas (CRUD y transferencias) al Tiempo Real y outbox.
+  const unsubscribeMesasEvents = subscribeMesasEvents((event) => {
+    publishServerEvent(io, posStore, event.type, event.payload as unknown as Record<string, unknown>);
+  });
   // F3-04: job de respaldos automáticos cada `backups.interval_minutes` (15 min)
   // + copia externa diaria. Emite `backup:completed` a Admin vía Tiempo Real.
   const backupScheduler = startAutomaticBackupScheduler(posStore.getDatabaseClient(), {
@@ -114,6 +119,7 @@ export async function startServer() {
   });
   server.once("close", () => {
     unsubscribeConfigEvents();
+    unsubscribeMesasEvents();
     backupScheduler.stop();
     try {
       posStore.close();
