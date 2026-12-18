@@ -11,6 +11,7 @@ import {
   type Role,
 } from "../modules/acceso/service";
 import { guardPermission, requirePermission, roleCan } from "./permissions";
+import { toTrpcError } from "../trpc/errors";
 
 const MATRIX: Record<Role, readonly Permission[]> = {
   admin: [...PERMISSIONS],
@@ -27,6 +28,28 @@ const MATRIX: Record<Role, readonly Permission[]> = {
 };
 
 describe("guard de permisos (F0-05, RT-18)", () => {
+  for (const role of ROLES) {
+    it(`aplica el guard de cada acción al rol ${role}, sin override`, () => {
+      const context = { actor: { id: "test-actor", name: "Actor", role } };
+      for (const permission of PERMISSIONS) {
+        const invoke = () => guardPermission(context, permission);
+        if (MATRIX[role].includes(permission)) {
+          expect(invoke(), permission).toEqual({ allowed: true, requiresManagerOverride: false });
+        } else {
+          expect(invoke, permission).toThrow(AccessError);
+          try {
+            invoke();
+          } catch (error) {
+            expect(toTrpcError(error), permission).toMatchObject({
+              code: "FORBIDDEN",
+              cause: { code: "PERMISSION_DENIED" },
+            });
+          }
+        }
+      }
+    });
+  }
+
   it("respeta la matriz de docs/reglas.md §7 para cada rol", () => {
     for (const role of ROLES) {
       for (const permission of PERMISSIONS) {

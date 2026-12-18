@@ -95,6 +95,134 @@ afterEach(async () => {
   await Promise.all(tempDirectories.splice(0).map(directory => rm(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }).catch(() => undefined)));
 });
 
+function createPayableTable(price: number, taxRate: number) {
+  const store = createStore();
+  const { id: adminId } = store.authenticate("1234").employee;
+  const { id: cashierId } = store.authenticate("2222").employee;
+  const { settings, products, tables } = store.publicState();
+  store.configureBusiness(adminId, { ...settings, taxRate });
+  const product = products.find(item => item.type === "sellable")!;
+  store.saveProduct(adminId, { ...product, price });
+  const tableId = tables[0]!.id;
+  store.createOrder(cashierId, { origin: "table", tableId, items: [{ productId: product.id, qty: 1 }] });
+  return { store, cashierId, tableId };
+}
+
+function persistedPayload(store: LocalPosStore) {
+  return store.getDatabaseClient().connection
+    .prepare("SELECT payload FROM pos_state WHERE id = 1").get()?.payload;
+}
+
+function inventoryFixture() {
+  const store = createStore();
+  const { id: adminId } = store.authenticate("1234").employee;
+  const product = store.publicState().products.find(item => item.type === "sellable")!;
+  return { store, adminId, product };
+}
+
+describe("Cobros de mesa", () => {
+  it("registra solo el importe exacto en efectivo y lo suma al corte", () => {
+    const { store, cashierId, tableId } = createPayableTable(10, 0);
+    store.openShift(cashierId, 5);
+    const sale = store.checkoutTable(cashierId, tableId, "cash");
+
+    expect(sale.payments).toEqual([{ method: "cash", amount: 10 }]);
+    expect(store.closeShift(cashierId, 15)).toMatchObject({ expected: 15, shift: { difference: 0 } });
+  });
+
+  for (const { label, amount } of [
+    { label: "subpago de un centavo", amount: 9.99 },
+    { label: "sobrepago de un centavo en efectivo", amount: 10.01 },
+  ]) {
+    it(`rechaza ${label} en el desglose mixto y no persiste el cobro`, () => {
+      const { store, cashierId, tableId } = createPayableTable(10, 0);
+      const before = persistedPayload(store);
+
+      expect(() => store.checkoutTable(cashierId, tableId, "mixed", [{ method: "cash", amount }]))
+        .toThrow("El desglose de pago no coincide con el total de la venta.");
+      expect(store.publicState().sales).toHaveLength(0);
+      expect(persistedPayload(store)).toBe(before);
+    });
+  }
+
+  it("redondea medio centavo de IVA a un centavo en la venta", () => {
+    const { store, cashierId, tableId } = createPayableTable(0.1, 0.05);
+    const sale = store.checkoutTable(cashierId, tableId, "cash");
+
+    expect(sale).toMatchObject({ subtotal: 0.1, tax: 0.01, total: 0.11 });
+    expect(sale.payments).toEqual([{ method: "cash", amount: 0.11 }]);
+  });
+
+  it("omite aportaciones inválidas y conserva la etiqueta recortada del pago válido", () => {
+    const { store, cashierId, tableId } = createPayableTable(10, 0);
+    const sale = store.checkoutTable(cashierId, tableId, "mixed", [
+      { method: "cash", amount: 0 },
+      { method: "card", amount: Number.NaN },
+      { method: "transfer", amount: -1 },
+      { method: "card", amount: 10, label: "  Persona 1  " },
+    ]);
+
+    expect(sale.payments).toEqual([{ method: "card", amount: 10, label: "Persona 1" }]);
+  });
+});
+
+describe("Movimientos de inventario", () => {
+  it("registra una entrada con actor, motivo y saldo", () => {
+    const { store, adminId, product } = inventoryFixture();
+    const resultingStock = product.stock + 3;
+    store.adjustInventory(adminId, product.id, { qty: 3, reason: "  Recepción  " });
+
+    expect(product.stock).toBe(resultingStock);
+    expect(store.publicState().inventoryMovements[0]).toMatchObject({
+      productId: product.id, type: "in", qty: 3, reason: "Recepción", resultingStock, employeeId: adminId,
+    });
+  });
+
+  it("permite una salida que deja el stock en cero", () => {
+    const { store, adminId, product } = inventoryFixture();
+    const qty = -product.stock;
+    store.adjustInventory(adminId, product.id, { qty, reason: "Salida" });
+
+    expect(product.stock).toBe(0);
+    expect(store.publicState().inventoryMovements[0]).toMatchObject({
+      productId: product.id, type: "out", qty, resultingStock: 0,
+    });
+  });
+
+  it("rechaza una salida que dejaría stock negativo sin agregar movimiento", () => {
+    const { store, adminId, product } = inventoryFixture();
+    const stock = product.stock;
+    const before = store.publicState().inventoryMovements;
+
+    expect(() => store.adjustInventory(adminId, product.id, { qty: -stock - 1, reason: "Salida" }))
+      .toThrow("El ajuste dejaría stock negativo.");
+    expect(product.stock).toBe(stock);
+    expect(store.publicState().inventoryMovements).toEqual(before);
+  });
+
+  it("registra el ajuste por conteo pero no duplica el movimiento al guardar el mismo stock", () => {
+    const { store, adminId, product } = inventoryFixture();
+    const resultingStock = product.stock - 2;
+    store.saveProduct(adminId, { ...product, stock: resultingStock });
+    const after = store.publicState().inventoryMovements;
+
+    expect(after[0]).toMatchObject({ productId: product.id, type: "adjustment", qty: -2, resultingStock });
+    store.saveProduct(adminId, { ...product, stock: resultingStock });
+    expect(store.publicState().inventoryMovements).toEqual(after);
+  });
+
+  it("rechaza una salida sin motivo sin modificar el stock", () => {
+    const { store, adminId, product } = inventoryFixture();
+    const stock = product.stock;
+    const before = persistedPayload(store);
+
+    expect(() => store.adjustInventory(adminId, product.id, { qty: -1, reason: " " }))
+      .toThrow("Indica un ajuste y un motivo válidos.");
+    expect(product.stock).toBe(stock);
+    expect(persistedPayload(store)).toBe(before);
+  });
+});
+
 describe("LocalPosStore", () => {
   it("bloquea estaciones hasta completar la instalación y reemplazar el PIN inicial", () => {
     const directory = mkdtempSync(join(tmpdir(), "uastasi-first-run-"));
