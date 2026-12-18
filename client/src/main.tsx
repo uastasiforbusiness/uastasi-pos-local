@@ -1,4 +1,4 @@
-import { trpc } from "@/lib/trpc";
+import { getTrpcHeaders, trpc } from "@/lib/trpc";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { httpBatchLink } from "@trpc/client";
 import { createRoot } from "react-dom/client";
@@ -13,6 +13,7 @@ const trpcClient = trpc.createClient({
     httpBatchLink({
       url: "/api/trpc",
       transformer: superjson,
+      headers: getTrpcHeaders,
     }),
   ],
 });
