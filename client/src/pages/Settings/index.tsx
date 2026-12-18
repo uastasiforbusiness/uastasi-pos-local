@@ -75,8 +75,24 @@ interface NavigationProps {
 }
 
 function SettingsNavigation({ selected, onSelect }: NavigationProps) {
+  function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("button"));
+    const currentIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
+    if (currentIndex < 0 || buttons.length === 0) return;
+    event.preventDefault();
+    const nextIndex =
+      event.key === "Home"
+        ? 0
+        : event.key === "End"
+          ? buttons.length - 1
+          : event.key === "ArrowDown"
+            ? (currentIndex + 1) % buttons.length
+            : (currentIndex - 1 + buttons.length) % buttons.length;
+    buttons[nextIndex]?.focus();
+  }
   return (
-    <nav aria-label="Secciones de configuración" className="space-y-5 px-3 py-5">
+    <nav aria-label="Secciones de configuración" onKeyDown={handleKeyDown} className="space-y-5 px-3 py-5">
       {settingsNavigation.map(group => (
         <div key={group.id}>
           <h2 className="mb-2 px-3 text-[10px] font-bold uppercase tracking-[0.16em] text-white/55">
@@ -91,6 +107,8 @@ function SettingsNavigation({ selected, onSelect }: NavigationProps) {
                   <button
                     type="button"
                     aria-current={active ? "page" : undefined}
+                    aria-label={`${item.number}. ${item.label}`}
+                    tabIndex={0}
                     onClick={() => onSelect(item.id)}
                     className={`flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-xs outline-none transition-colors focus-visible:ring-2 focus-visible:ring-white focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--pine)] ${active ? "bg-white/12 font-semibold text-white shadow-[inset_3px_0_0_var(--accent)]" : "text-white/72 hover:bg-white/8 hover:text-white"}`}
                   >
@@ -163,7 +181,12 @@ export default function SettingsPage({
   }
 
   return (
-    <div className="h-dvh overflow-hidden bg-[var(--paper)] text-[var(--ink)]">
+    <div
+      className="h-dvh overflow-hidden bg-[var(--paper)] text-[var(--ink)]"
+      onKeyDown={event => {
+        if (event.key === "Escape" && mobileOpen) setMobileOpen(false);
+      }}
+    >
       <a href="#settings-content" className="fixed left-4 top-3 z-[100] -translate-y-20 rounded-md bg-white px-4 py-2 text-sm font-medium text-[var(--pine)] shadow-lg transition-transform focus:translate-y-0">Saltar al contenido</a>
       <div className="grid h-full lg:grid-cols-[288px_minmax(0,1fr)]">
         <aside className="sticky top-0 hidden h-dvh flex-col bg-[var(--pine)] lg:flex">
@@ -186,7 +209,7 @@ export default function SettingsPage({
             </div>
             <div className="flex items-center gap-3"><span className="hidden text-xs text-[var(--muted)] sm:inline">{sessionLabel}</span>{onExit ? <Button type="button" variant="ghost" size="sm" onClick={onExit}><ArrowLeft /> Volver al POS</Button> : null}</div>
           </header>
-          <main className="mx-auto max-w-[1440px] p-4 sm:p-6 lg:p-8">{renderSection()}</main>
+          <main aria-label="Contenido de configuración" className="mx-auto max-w-[1440px] p-4 sm:p-6 lg:p-8">{renderSection()}</main>
         </div>
       </div>
     </div>

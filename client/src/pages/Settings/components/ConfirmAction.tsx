@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useId, useState, type ReactElement } from "react";
 import { LoaderCircle } from "lucide-react";
 
 import {
@@ -14,7 +14,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 
-import type { SettingsAction } from "../contracts";
+import type { CommandContext, SettingsAction } from "../contracts";
 import { useSettingsAction } from "../hooks/useSettingsAction";
 import { controlClassName } from "./FormField";
 
@@ -25,8 +25,12 @@ interface ConfirmActionProps {
   confirmLabel: string;
   successMessage: string;
   onConfirm: SettingsAction;
+  /** Variante que recibe el motivo capturado y obligatorio (p. ej. restore). */
+  onConfirmWithReason?: (reason: string, context: CommandContext) => void | Promise<void>;
   destructive?: boolean;
   requireText?: string;
+  requireReason?: boolean;
+  reasonLabel?: string;
 }
 
 /** AlertDialog conserva foco, Enter y Escape; la promesa evita cierres optimistas. */
@@ -37,13 +41,20 @@ export function ConfirmAction({
   confirmLabel,
   successMessage,
   onConfirm,
+  onConfirmWithReason,
   destructive = true,
   requireText,
+  requireReason = false,
+  reasonLabel = "Motivo (obligatorio)",
 }: ConfirmActionProps) {
   const [open, setOpen] = useState(false);
   const [confirmation, setConfirmation] = useState("");
+  const [reason, setReason] = useState("");
+  const reasonId = useId();
   const action = useSettingsAction();
-  const canConfirm = !requireText || confirmation === requireText;
+  const canConfirm =
+    (!requireText || confirmation === requireText) &&
+    (!requireReason || reason.trim().length > 0);
 
   return (
     <AlertDialog
@@ -53,6 +64,7 @@ export function ConfirmAction({
         setOpen(nextOpen);
         if (!nextOpen) {
           setConfirmation("");
+          setReason("");
           action.clearError();
         }
       }}
@@ -71,6 +83,22 @@ export function ConfirmAction({
               onChange={event => setConfirmation(event.target.value)}
               className={controlClassName}
               autoComplete="off"
+              aria-label={`Escribe ${requireText} para confirmar`}
+            />
+          </label>
+        ) : null}
+        {requireReason ? (
+          <label htmlFor={reasonId} className="grid gap-2 text-sm font-medium">
+            {reasonLabel}
+            <Input
+              id={reasonId}
+              value={reason}
+              onChange={event => setReason(event.target.value)}
+              className={controlClassName}
+              maxLength={300}
+              autoComplete="off"
+              required
+              aria-required="true"
             />
           </label>
         ) : null}
@@ -84,7 +112,11 @@ export function ConfirmAction({
             disabled={!canConfirm || action.hasPending}
             onClick={async event => {
               event.preventDefault();
-              if (await action.execute("confirm", onConfirm, successMessage)) setOpen(false);
+              const run: SettingsAction = context =>
+                requireReason && onConfirmWithReason
+                  ? onConfirmWithReason(reason.trim(), context)
+                  : onConfirm(context);
+              if (await action.execute("confirm", run, successMessage)) setOpen(false);
             }}
           >
             {action.hasPending ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : null}

@@ -13,8 +13,9 @@ import { useSectionForm } from "../hooks/useSectionForm";
 import { useSettingsAction } from "../hooks/useSettingsAction";
 
 export interface ReportThresholdsForm {
-  laborTargetPct: number;
-  defaultLowStock: number;
+  laborTargetMin: number;
+  laborTargetMax: number;
+  lowStockDefault: number;
 }
 
 export interface ReportsSectionProps extends SectionState {
@@ -35,7 +36,7 @@ export function ReportsSection({ data, onSave, onExport, isSaving, ...state }: R
     <SectionShell title="Reportes" description="Umbrales administrativos y consultas read-only. Los KPIs, incluida la utilidad aproximada, llegan calculados desde Reportes." {...state}>
       {data.warnings.length > 0 ? <Alert className="border-amber-200 bg-amber-50"><AlertTriangle aria-hidden="true" /><AlertTitle>Umbrales fuera del rango recomendado</AlertTitle><AlertDescription><ul className="list-disc pl-5">{data.warnings.map(warning => <li key={warning}>{warning}</li>)}</ul></AlertDescription></Alert> : null}
       <Panel title="Umbrales" description="Fuera del rango laboral recomendado se advierte, pero el servidor decide si permite guardar.">
-        <form {...form.formProps} className="space-y-5"><div className="grid gap-4 sm:grid-cols-2"><FormField id="labor-target" label="Objetivo laboral (%)" required><Input id="labor-target" name="laborTargetPct" type="number" required step={1} value={form.draft.laborTargetPct} onChange={event => form.update({ laborTargetPct: event.target.valueAsNumber })} className={controlClassName} /></FormField><FormField id="report-low-stock" label="Stock bajo por defecto" required><Input id="report-low-stock" name="defaultLowStock" type="number" required min={0} step="any" value={form.draft.defaultLowStock} onChange={event => form.update({ defaultLowStock: event.target.valueAsNumber })} className={controlClassName} /></FormField></div><SaveBar dirty={form.dirty} disabled={!form.isValid} isSaving={form.pending} error={form.error} onReset={form.reset} /></form>
+        <form {...form.formProps} className="space-y-5"><div className="grid gap-4 sm:grid-cols-3"><FormField id="labor-target-min" label="Objetivo laboral mínimo (%)" required error={form.fieldErrors.laborTargetMin}><Input id="labor-target-min" name="laborTargetMin" type="number" required min={0} max={100} step={1} value={form.draft.laborTargetMin} onChange={event => form.update({ laborTargetMin: event.target.valueAsNumber })} className={controlClassName} /></FormField><FormField id="labor-target-max" label="Objetivo laboral máximo (%)" required error={form.fieldErrors.laborTargetMax}><Input id="labor-target-max" name="laborTargetMax" type="number" required min={0} max={100} step={1} value={form.draft.laborTargetMax} onChange={event => form.update({ laborTargetMax: event.target.valueAsNumber })} className={controlClassName} /></FormField><FormField id="report-low-stock" label="Stock bajo por defecto" required error={form.fieldErrors.lowStockDefault}><Input id="report-low-stock" name="lowStockDefault" type="number" required min={0} step={1} value={form.draft.lowStockDefault} onChange={event => form.update({ lowStockDefault: event.target.valueAsNumber })} className={controlClassName} /></FormField></div><SaveBar dirty={form.dirty} disabled={!form.isValid} isSaving={form.pending} error={form.error} onReset={form.reset} /></form>
       </Panel>
       {action.error ? <p role="alert" className="text-sm text-[var(--accent-dark)]">{action.error}</p> : null}
       <div className="grid items-start gap-5 lg:grid-cols-2">
