@@ -16,7 +16,7 @@ Router LAN dedicado (sin internet en operación)
 ```
 
 - La primera instalación de paquetes necesita Internet. La operación diaria no.
-- El servidor usa el puerto de `PORT` o `3000` por defecto (busca el siguiente libre hasta +20).
+- El servidor usa el puerto de `PORT` o `3000` por defecto. En desarrollo busca el siguiente libre hasta +20; en producción embebida (Electron) el puerto es **estricto**: si está ocupado falla con error claro en lugar de derivar a otro puerto (F2-14).
 - Cada estación abre `http://IP_DEL_SERVIDOR:3000` (nunca `localhost`).
 - Autorizar el puerto en el firewall **solo para la red privada**.
 - Reservar la IP del servidor por DHCP (`RN-CFG-05`).
@@ -31,6 +31,26 @@ Router LAN dedicado (sin internet en operación)
 - Menú: abrir POS, abrir en navegador, mostrar direcciones LAN, autostart en Windows, ubicación de datos.
 - Comandos: `pnpm desktop:dev`, `pnpm desktop:check`, `pnpm desktop:pack:win` (instalador NSIS en `release/`), `pnpm desktop:package:dir`.
 - El instalador debe probarse en una computadora Windows limpia y con una segunda estación LAN antes de distribuirlo.
+- `app.requestSingleInstanceLock()`: una segunda instancia de Electron sale de inmediato; la primera enfoca la ventana existente (`second-instance`).
+- El PIN de activación inicial se genera con `crypto.randomInt(0, 10000)` y se rellena a 4 dígitos con `padStart(4, "0")`.
+- Auth tRPC: el actor se resuelve en el servidor desde `Authorization: Bearer <token>` contra `LocalPosStore.getEmployeeFromToken`; los headers `x-actor-*` / `x-pos-actor` se ignoran. Token ausente/inválido → `UNAUTHORIZED`; sin permiso → `FORBIDDEN`.
+
+### 2.1 Checklist manual F2-14 (doble instancia y puerto ocupado)
+
+Verificación ejecutada el 17 dic 2026 en Linux:
+
+- `node --check desktop/main.cjs`: OK.
+- `findAvailablePort(pid, { strict: true })` con el puerto ocupado: lanza `El puerto <puerto> está ocupado...`; con `strict: false` deriva al siguiente puerto libre. OK.
+- Doble instancia de Electron (Windows, pendiente de confirmar en máquina con escritorio):
+  1. Abrir Uastasi POS Local (primera instancia).
+  2. Abrir de nuevo el acceso directo: la segunda instancia debe cerrarse sola y la ventana existente debe enfocarse.
+  3. Confirmar en el Administrador de tareas que hay un solo proceso servidor/Electron activo.
+- Puerto ocupado en producción embebida (pendiente de confirmar en Windows):
+  1. Detener Uastasi POS Local.
+  2. Ocupar el puerto 3000 con otro programa.
+  3. Abrir Uastasi POS Local: debe mostrar el diálogo "El puerto local ya está en uso" y no arrancar un segundo servidor sobre la misma base.
+
+La UI de Electron no se pudo ejecutar en este entorno Linux sin escritorio; los pasos manuales quedan para verificación en Windows.
 
 ## 3. Datos y respaldos
 

@@ -42,8 +42,8 @@
   (createdBy), check de pagos, seed de configuración en arranque fresco — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 22 archivos / 250 pruebas verdes (9 pruebas nuevas en `server/db/v2Migration.test.ts`); `scripts/remigrate-v2.mjs` probado sobre base temporal; `docs/esquema-v2.md` §3 actualizado con el protocolo de cutover
 - [x] **F2-13** Hotfixes P0 impresión: codepage real CP850/PC858/WPC1252 (acentos/ñ) +
   máscaras DLE EOT correctas con fixtures válidos (0x12) — `./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `tsc` verde; `vitest` 22 archivos / 255 pruebas verdes (golden bytes PC858/CP850/WPC1252, € por codepage, fallback sin truncar; DLE EOT con bits fijos, fixtures válidos por fallo y 0x00 inválido)
-- [ ] **F2-14** Hotfixes P0 seguridad/infra: auth tRPC por token de sesión (no headers),
-  single-instance lock + puerto estricto en Electron, PIN de activación con crypto.
+- [x] **F2-14** Hotfixes P0 seguridad/infra: auth tRPC por token de sesión (no headers),
+  single-instance lock + puerto estricto en Electron, PIN de activación con crypto — `node --check desktop/main.cjs && ./node_modules/.bin/tsc --noEmit && ./node_modules/.bin/vitest run` ✅ 17 dic 2026: `desktop:check` OK; `tsc` verde; `vitest` 23 archivos / 259 pruebas verdes (4 pruebas nuevas de auth tRPC en `server/trpc/trpc.test.ts`; `findAvailablePort` estricto verificado por script; checklist manual de doble instancia/puerto ocupado documentado en `docs/architecture-local.md` §2.1, pendiente de confirmar UI en Windows)
 
 ## F3 — Endurecimiento
 

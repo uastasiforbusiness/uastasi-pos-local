@@ -8,7 +8,7 @@
  */
 
 import type { CreateExpressContextOptions } from "@trpc/server/adapters/express";
-import { initTRPC, type TRPCError } from "@trpc/server";
+import { initTRPC, TRPCError } from "@trpc/server";
 import superjson from "superjson";
 import { z } from "zod";
 
@@ -35,10 +35,12 @@ export type TrpcContext = {
   res?: CreateExpressContextOptions["res"];
   /** Inyectables para pruebas o composición interna. */
   db?: PosDbClient;
+  /** Inyección directa SOLO para pruebas (`createCaller`); nunca se lee de headers. */
   actor?: Partial<Actor> & { id?: string; name?: string; role?: string };
-  actorId?: string;
-  actorName?: string;
-  actorRole?: string;
+  /** Resuelve el actor desde el Bearer token contra el store de sesiones (composition root). */
+  resolveSessionActor?: (token: string) => Actor | null;
+  /** Motivo de fallo de sesión resuelto por `createContext` (sin exponer el token). */
+  authError?: string | null;
   deviceId?: string | null;
   ip?: string | null;
 };
@@ -78,36 +80,60 @@ function headerValue(
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
-function actorFromRequest(ctx: TrpcContext): Partial<Actor> | null {
-  const direct = ctx.actor;
-  const id = direct?.id ?? ctx.actorId ?? headerValue(ctx.req, "x-actor-id");
-  const name = direct?.name ?? ctx.actorName ?? headerValue(ctx.req, "x-actor-name");
-  const roleRaw = direct?.role ?? ctx.actorRole ?? headerValue(ctx.req, "x-actor-role");
-  if (!id || !roleRaw || !isRole(roleRaw)) return null;
-  return { id, name: name ?? id, role: roleRaw as Role };
+function bearerToken(req: TrpcContext["req"]): string | null {
+  const header = headerValue(req, "authorization");
+  if (!header) return null;
+  const match = /^Bearer\s+(.+)$/i.exec(header);
+  const token = match?.[1]?.trim();
+  return token ? token : null;
 }
 
-function actorFromJsonHeader(ctx: TrpcContext): Partial<Actor> | null {
-  const raw = headerValue(ctx.req, "x-pos-actor");
-  if (!raw) return null;
-  try {
-    const parsed = JSON.parse(raw) as { id?: unknown; name?: unknown; role?: unknown };
-    if (typeof parsed.id !== "string" || typeof parsed.role !== "string") return null;
-    if (!isRole(parsed.role)) return null;
-    return {
-      id: parsed.id,
-      name: typeof parsed.name === "string" && parsed.name ? parsed.name : parsed.id,
-      role: parsed.role,
-    };
-  } catch {
-    return null;
-  }
+/** Identidad inyectada por pruebas (`createCaller`); nunca desde headers HTTP. */
+function actorFromInjectedContext(ctx: TrpcContext): Actor | null {
+  const direct = ctx.actor;
+  if (!direct?.id || !direct.role || !isRole(direct.role)) return null;
+  return { id: direct.id, name: direct.name ?? direct.id, role: direct.role as Role };
 }
 
 function resolveActor(ctx: TrpcContext): Actor | null {
-  const actor = actorFromRequest(ctx) ?? actorFromJsonHeader(ctx);
-  if (!actor?.id || !actor.role) return null;
-  return { id: actor.id, name: actor.name ?? actor.id, role: actor.role };
+  const injected = actorFromInjectedContext(ctx);
+  if (injected) return injected;
+  const token = bearerToken(ctx.req);
+  if (token && ctx.resolveSessionActor) {
+    try {
+      const resolved = ctx.resolveSessionActor(token);
+      if (resolved && isRole(resolved.role)) return resolved;
+    } catch {
+      // Token inválido o sesión expirada: se resuelve como no autenticado.
+    }
+  }
+  return null;
+}
+
+function authFailureReason(ctx: TrpcContext): string {
+  if (ctx.authError) return ctx.authError;
+  return bearerToken(ctx.req)
+    ? "Token de sesión inválido o expirado."
+    : "Token de sesión ausente.";
+}
+
+function auditUnauthenticated(db: PosDbClient, ctx: TrpcContext, path: string): void {
+  try {
+    createAuditService(db.connection, {
+      actorId: "anonymous",
+      actorName: "Anónimo",
+      deviceId: ctx.deviceId ?? headerValue(ctx.req, "x-device-id") ?? null,
+      ip: requestIp(ctx),
+    }).recordDenied({
+      module: "permission_denied",
+      entity: "trpc",
+      entityId: path,
+      detail: `AUTH_FAILED: ${authFailureReason(ctx)}`,
+      newValue: { permission: "admin.configure", action: path, reason: "AUTH_FAILED" },
+    });
+  } catch {
+    // El rechazo de autenticación nunca se enmascara por un fallo de auditoría.
+  }
 }
 
 function requestIp(ctx: TrpcContext): string | null {
@@ -128,9 +154,12 @@ function resolveContext(ctx: TrpcContext, path = "trpc"): ResolvedTrpcContext {
   const db = resolveDatabase(ctx);
   const actor = resolveActor(ctx);
   if (!actor) {
-    throw toTrpcError({
-      code: "PERMISSION_DENIED",
-      message: "PERMISSION_DENIED: No hay una sesión de administrador válida.",
+    auditUnauthenticated(db, ctx, path);
+    const message = `AUTH_FAILED: ${authFailureReason(ctx)}`;
+    throw new TRPCError({
+      code: "UNAUTHORIZED",
+      message,
+      cause: { code: "AUTH_FAILED", message },
     });
   }
   const deviceId = ctx.deviceId ?? headerValue(ctx.req, "x-device-id") ?? null;
@@ -226,9 +255,12 @@ export function requirePermissionProcedure(permission: Permission) {
     const db = resolveDatabase(ctx);
     const actor = resolveActor(ctx);
     if (!actor) {
-      throw toTrpcError({
-        code: "PERMISSION_DENIED",
-        message: "PERMISSION_DENIED: No hay una sesión válida.",
+      auditUnauthenticated(db, ctx, "trpc");
+      const message = `AUTH_FAILED: ${authFailureReason(ctx)}`;
+      throw new TRPCError({
+        code: "UNAUTHORIZED",
+        message,
+        cause: { code: "AUTH_FAILED", message },
       });
     }
     const resolved: ResolvedTrpcContext = {
@@ -263,5 +295,5 @@ export function requirePermissionProcedure(permission: Permission) {
   });
 }
 
-export type { TRPCError };
+export { TRPCError };
 export type Resolved = ResolvedTrpcContext;

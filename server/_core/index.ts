@@ -5,7 +5,7 @@ import net from "net";
 import { Server as SocketIOServer } from "socket.io";
 import { createExpressMiddleware } from "@trpc/server/adapters/express";
 import { appRouter } from "../routers";
-import { createContext } from "./trpc";
+import { createSessionContext, type SessionActorResolver } from "./trpc";
 import { serveStatic } from "./static";
 import { LocalPosStore } from "../pos/store";
 import { registerPosSocket } from "../pos/socketServer";
@@ -21,7 +21,24 @@ function isPortAvailable(port: number): Promise<boolean> {
   });
 }
 
-async function findAvailablePort(startPort: number = 3000): Promise<number> {
+/**
+ * Busca puerto libre desde `startPort`.
+ * - `strict=true` (producción embebida): el puerto configurado debe estar libre;
+ *   no se deriva en silencio a otro puerto porque dos servidores sobre el mismo
+ *   SQLite se pisarían el blob `pos_state`.
+ * - `strict=false` (desarrollo): conserva la búsqueda hasta +20.
+ */
+export async function findAvailablePort(
+  startPort: number = 3000,
+  options: { strict?: boolean } = {},
+): Promise<number> {
+  if (options.strict) {
+    if (await isPortAvailable(startPort)) return startPort;
+    throw new Error(
+      `El puerto ${startPort} está ocupado. Uastasi POS Local necesita ese puerto para operar ` +
+        `y no debe compartir la base SQLite con otro servidor. Cierra el programa que lo usa o cambia PORT.`,
+    );
+  }
   for (let port = startPort; port < startPort + 20; port++) {
     if (await isPortAvailable(port)) {
       return port;
@@ -42,13 +59,22 @@ export async function startServer() {
   // Configure body parser with larger size limit for file uploads
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
+  // Resolutor de sesión: `getEmployeeFromToken` del store es la única fuente de identidad tRPC.
+  const resolveSessionActor: SessionActorResolver = token => {
+    try {
+      const employee = posStore.getEmployeeFromToken(token);
+      return { id: employee.id, name: employee.name, role: employee.role };
+    } catch {
+      return null;
+    }
+  };
   // tRPC API
   app.use(
     "/api/trpc",
     createExpressMiddleware({
       router: appRouter,
-      createContext,
-    })
+      createContext: createSessionContext(resolveSessionActor),
+    }),
   );
   // development mode uses Vite, production mode uses static files
   if (process.env.NODE_ENV === "development") {
@@ -59,14 +85,33 @@ export async function startServer() {
   }
 
   const preferredPort = parseInt(process.env.PORT || "3000");
-  const port = await findAvailablePort(preferredPort);
+  const strictPort = process.env.UASTASI_EMBEDDED === "true" || process.env.NODE_ENV === "production";
+  const port = await findAvailablePort(preferredPort, { strict: strictPort });
 
   if (port !== preferredPort) {
     console.log(`Port ${preferredPort} is busy, using port ${port} instead`);
   }
 
   posStore.setServerPort(port);
-  await new Promise<void>(resolve => server.listen(port, resolve));
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: NodeJS.ErrnoException) => {
+      if (error.code === "EADDRINUSE") {
+        reject(
+          new Error(
+            `El puerto ${port} está ocupado (EADDRINUSE). Cierra la otra instancia de Uastasi POS ` +
+              `o el programa que usa el puerto antes de arrancar.`,
+          ),
+        );
+      } else {
+        reject(error);
+      }
+    };
+    server.once("error", onError);
+    server.listen(port, () => {
+      server.off("error", onError);
+      resolve();
+    });
+  });
   console.log(`Server running on http://localhost:${port}/`);
   return { server, port, posStore };
 }

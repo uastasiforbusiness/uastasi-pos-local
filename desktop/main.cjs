@@ -1,4 +1,5 @@
 const { app, BrowserWindow, dialog, Menu, shell } = require("electron");
+const { randomInt } = require("node:crypto");
 const path = require("node:path");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -23,7 +24,7 @@ function initialPinInfo() {
   if (fs.existsSync(activationCompletedPath())) return { pin: "", created: false };
   const filePath = activationFilePath();
   if (fs.existsSync(filePath)) return { pin: JSON.parse(fs.readFileSync(filePath, "utf8")).pin, created: false };
-  const pin = String(Math.floor(1000 + Math.random() * 9000));
+  const pin = String(randomInt(0, 10000)).padStart(4, "0");
   fs.writeFileSync(filePath, JSON.stringify({ pin, createdAt: new Date().toISOString() }), { mode: 0o600 });
   return { pin, created: true };
 }
@@ -132,18 +133,40 @@ async function startLocalPos() {
   return initialPin;
 }
 
-app.whenReady().then(async () => {
-  try {
-    const initialPin = await startLocalPos();
-    createWindow();
-    createMenu();
-    if (initialPin.created) await dialog.showMessageBox({ type: "warning", title: "Activa Uastasi POS", message: "Código de activación inicial", detail: `Ingresa este código una sola vez y cámbialo inmediatamente en la configuración: ${initialPin.pin}\n\nNo lo compartas. La operación no se habilita hasta definir el nuevo PIN de administrador.` });
-  } catch (error) {
-    await dialog.showMessageBox({ type: "error", title: "No se pudo iniciar Uastasi POS", message: "El servidor local no pudo iniciarse.", detail: error instanceof Error ? error.stack || error.message : String(error) });
-    app.quit();
-  }
-  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
-});
+// Una sola instancia de Electron sobre la misma base SQLite (F2-14).
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (!mainWindow) return;
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  });
 
-app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
-app.on("before-quit", () => { if (runtime?.server) runtime.server.close(); });
+  app.whenReady().then(async () => {
+    try {
+      const initialPin = await startLocalPos();
+      createWindow();
+      createMenu();
+      if (initialPin.created) await dialog.showMessageBox({ type: "warning", title: "Activa Uastasi POS", message: "Código de activación inicial", detail: `Ingresa este código una sola vez y cámbialo inmediatamente en la configuración: ${initialPin.pin}\n\nNo lo compartas. La operación no se habilita hasta definir el nuevo PIN de administrador.` });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const portBusy = /puerto .*ocupado|EADDRINUSE/i.test(message);
+      await dialog.showMessageBox({
+        type: "error",
+        title: "No se pudo iniciar Uastasi POS",
+        message: portBusy ? "El puerto local ya está en uso." : "El servidor local no pudo iniciarse.",
+        detail: portBusy
+          ? `${message}\n\nCierra la otra instancia de Uastasi POS o el programa que usa el puerto.`
+          : error instanceof Error ? error.stack || message : message,
+      });
+      app.quit();
+    }
+    app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  });
+
+  app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
+  app.on("before-quit", () => { if (runtime?.server) runtime.server.close(); });
+}
