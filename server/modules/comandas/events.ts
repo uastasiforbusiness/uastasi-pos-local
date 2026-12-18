@@ -45,3 +45,18 @@ export type OrderStatusChangedPayload = EventEnvelope & {
 export type ComandasEvent =
   | { type: typeof ComandasEvents.OrderCreated; payload: OrderCreatedPayload }
   | { type: typeof ComandasEvents.OrderStatusChanged; payload: OrderStatusChangedPayload };
+
+export type ComandasEventListener = (event: ComandasEvent) => void;
+
+/** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
+export class ComandasEventEmitter {
+  constructor(private readonly listener?: ComandasEventListener) {}
+
+  orderCreated(payload: OrderCreatedPayload): void {
+    this.listener?.({ type: ComandasEvents.OrderCreated, payload });
+  }
+
+  orderStatusChanged(payload: OrderStatusChangedPayload): void {
+    this.listener?.({ type: ComandasEvents.OrderStatusChanged, payload });
+  }
+}
