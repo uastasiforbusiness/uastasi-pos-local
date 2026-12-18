@@ -212,7 +212,7 @@ describe("routers tRPC administrativos (F2-10)", () => {
     expect(await caller.audit.retention.get()).toEqual({ days: 400 });
     await expect(
       caller.audit.retention.set({ commandId: "cmd-retention-bad", days: 90 }),
-    ).rejects.toMatchObject({ cause: { code: "INVALID_INPUT" } });
+    ).rejects.toMatchObject({ cause: { code: "RETENTION_BELOW_MINIMUM" } });
     expect(await caller.audit.fraudAlerts.list()).toEqual([]);
   });
 

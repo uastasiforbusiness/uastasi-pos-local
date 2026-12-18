@@ -64,9 +64,11 @@ export class AuditRepo {
       module?: string;
       actorId?: string;
       action?: string;
+      entityType?: string;
       from?: string;
       to?: string;
       limit?: number;
+      offset?: number;
     } = {},
   ): AuditLogRow[] {
     const conditions: string[] = [];
@@ -83,6 +85,10 @@ export class AuditRepo {
       conditions.push("action = ?");
       params.push(filter.action);
     }
+    if (filter.entityType) {
+      conditions.push("entity = ?");
+      params.push(filter.entityType);
+    }
     if (filter.from) {
       conditions.push("created_at >= ?");
       params.push(filter.from);
@@ -92,10 +98,13 @@ export class AuditRepo {
       params.push(filter.to);
     }
     const where = conditions.length > 0 ? ` WHERE ${conditions.join(" AND ")}` : "";
-    const limit = Math.max(1, Math.min(filter.limit ?? 100, 1000));
-    params.push(limit);
+    const limit = Math.max(1, Math.min(filter.limit ?? 100, 100_000));
+    const offset = Math.max(0, filter.offset ?? 0);
+    params.push(limit, offset);
     return this.db
-      .prepare(`SELECT ${SELECT_COLUMNS} FROM audit_log${where} ORDER BY created_at DESC LIMIT ?`)
+      .prepare(
+        `SELECT ${SELECT_COLUMNS} FROM audit_log${where} ORDER BY created_at DESC, rowid DESC LIMIT ? OFFSET ?`,
+      )
       .all(...params) as AuditLogRow[];
   }
 }

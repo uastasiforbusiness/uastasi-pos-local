@@ -62,6 +62,7 @@ export type ConfigErrorCode =
   | "PRINTER_IN_USE"
   | "MISSING_PRINTER"
   | "ONBOARDING_INCOMPLETE"
+  | "RETENTION_BELOW_MINIMUM"
   | "PERMISSION_DENIED";
 
 export class ConfiguracionError extends Error {
@@ -308,6 +309,19 @@ export function setSetting(
     throw new ConfiguracionError(
       "INVALID_INPUT",
       `La clave ${input.key} no corresponde a un campo de ${category.data}.`,
+    );
+  }
+
+  if (
+    category.data === "security" &&
+    field === "audit_retention_days" &&
+    typeof input.value === "number" &&
+    Number.isInteger(input.value) &&
+    input.value < 365
+  ) {
+    throw new ConfiguracionError(
+      "RETENTION_BELOW_MINIMUM",
+      "La retención mínima de auditoría es de 365 días.",
     );
   }
 
