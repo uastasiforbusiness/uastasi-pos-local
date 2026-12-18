@@ -16,6 +16,8 @@ import type {
 } from "./store";
 import { LocalPosStore } from "./store";
 import { createAuditService } from "../modules/auditoria/service";
+import { AccessError, expireIdleSessions } from "../modules/acceso/service";
+import type { AuthExpiredReason } from "../modules/acceso/events";
 import { TiempoRealEvents } from "../modules/tiempo-real/events";
 import {
   REALTIME_EVENT_POLICY,
@@ -84,7 +86,23 @@ export const SOCKET_EVENT_POLICY: Record<string, EventPolicy> = {
   ),
 };
 
-class SocketSessionExpiredError extends Error {}
+class SocketSessionExpiredError extends Error {
+  constructor(
+    message: string,
+    readonly reason: AuthExpiredReason = "logout",
+  ) {
+    super(message);
+    this.name = "SocketSessionExpiredError";
+  }
+}
+
+function wireExpiredReason(error: unknown): AuthExpiredReason {
+  if (error instanceof AccessError) {
+    if (error.reason === "idle") return "idle";
+    if (error.reason === "backup_restore") return "backup_restore";
+  }
+  return "logout";
+}
 
 function socketAddress(socket: Socket) {
   return String(socket.handshake.address || "unknown");
@@ -182,7 +200,7 @@ function sessionFromSocket(store: LocalPosStore, socket: Socket): LocalSession {
     socket.data.actor = { id: employee.id, role: employee.role, name: employee.name } satisfies SocketActor;
     socket.data.posSession = { token, employee: safe } satisfies LocalSession;
     return { token, employee: safe };
-  } catch {
+  } catch (error) {
     auditSocketDenied(store, socket, {
       actorId: "anonymous",
       actorName: "Anónimo",
@@ -190,7 +208,13 @@ function sessionFromSocket(store: LocalPosStore, socket: Socket): LocalSession {
       detail: "AUTH_FAILED: Sesión revocada o expirada.",
       newValue: { reason: "AUTH_FAILED" },
     });
-    throw new SocketSessionExpiredError("Inicia sesión con tu PIN para continuar.");
+    const reason = wireExpiredReason(error);
+    throw new SocketSessionExpiredError(
+      reason === "idle"
+        ? "La sesión expiró por inactividad. Inicia sesión con tu PIN para continuar."
+        : "Inicia sesión con tu PIN para continuar.",
+      reason,
+    );
   }
 }
 
@@ -223,7 +247,7 @@ function authorizeSocketEvent(store: LocalPosStore, socket: Socket, event: strin
 function handleSocketFailure(socket: Socket, ack: Ack, error: unknown): void {
   ack({ ok: false, error: error instanceof Error ? error.message : "No fue posible completar la operación." });
   if (error instanceof SocketSessionExpiredError) {
-    socket.emit("auth:expired", { reason: error.message });
+    socket.emit("auth:expired", { reason: error.reason, message: error.message });
     setImmediate(() => socket.disconnect(true));
   }
 }
@@ -411,7 +435,59 @@ function bindAction<TPayload>(
 export type RegisterPosSocketOptions = {
   allowedOrigins?: readonly string[];
   nodeEnv?: string;
+  /** Intervalo del job de expiración por inactividad (ms); 0 desactiva el job. */
+  sessionExpiryIntervalMs?: number;
 };
+
+export type SessionExpiryScanOptions = {
+  updatedAt?: string;
+};
+
+function notifyEmployeeSockets(
+  io: Server,
+  employeeId: string,
+  reason: AuthExpiredReason,
+  message: string,
+): void {
+  for (const station of Array.from(io.sockets.sockets.values())) {
+    const session = station.data.posSession as LocalSession | null | undefined;
+    if (!session || session.employee.id !== employeeId) continue;
+    station.data.posSession = null;
+    station.data.actor = null;
+    station.data.token = null;
+    station.data.skipDisconnectBroadcast = true;
+    station.emit("auth:expired", { reason, message });
+    setImmediate(() => station.disconnect(true));
+  }
+}
+
+/**
+ * Una pasada del job de expiración por idle (F3-01): revoca sesiones vencidas
+ * en SQLite, audita sin token y avisa `auth:expired { reason:'idle' }` solo a
+ * los sockets del empleado afectado. No cierra fichajes (`RN-SES-03`).
+ */
+export function runSessionExpiryScan(
+  io: Server,
+  store: LocalPosStore,
+  options: SessionExpiryScanOptions = {},
+) {
+  const client = store.getDatabaseClient();
+  const result = client.withTransaction(tx =>
+    expireIdleSessions(tx, options.updatedAt ? { updatedAt: options.updatedAt } : {}),
+  );
+  const notified = new Set<string>();
+  for (const expired of result.expired) {
+    if (notified.has(expired.employeeId)) continue;
+    notified.add(expired.employeeId);
+    notifyEmployeeSockets(
+      io,
+      expired.employeeId,
+      "idle",
+      "La sesión expiró por inactividad. Inicia sesión nuevamente.",
+    );
+  }
+  return result;
+}
 
 export function registerPosSocket(
   io: Server,
@@ -469,6 +545,27 @@ export function registerPosSocket(
   });
 
   broadcastPrintEvents(io, store);
+  // Job de expiración por inactividad por rol (F3-01). Timer unref: no impide
+  // cerrar el proceso; se limpia cuando se cierra el servidor HTTP subyacente.
+  const expiryIntervalMs = options.sessionExpiryIntervalMs ?? 2_000;
+  if (expiryIntervalMs > 0) {
+    const timer = setInterval(() => {
+      try {
+        runSessionExpiryScan(io, store);
+      } catch (error) {
+        // Si el store ya se cerró durante el apagado, no es un fallo operativo.
+        if (error instanceof Error && /base local todavía no está disponible/i.test(error.message)) return;
+        console.error(
+          "[session-expiry-job] No fue posible revisar sesiones inactivas:",
+          error instanceof Error ? error.message : error,
+        );
+      }
+    }, expiryIntervalMs);
+    timer.unref?.();
+    const stopTimer = () => clearInterval(timer);
+    io.httpServer?.once("close", stopTimer);
+    io.engine?.once("close", stopTimer);
+  }
   io.on("connection", socket => {
     if (!socket.data.posSession) {
       socket.disconnect(true);
@@ -690,6 +787,18 @@ export function registerPosSocket(
         countedCents: data.shift.countedCashCents ?? 0,
         differenceCents: data.shift.differenceCents ?? 0,
       });
+      // F3-01: el cierre de turno revoca las sesiones del titular y cierra su
+      // fichaje. Si el titular es este socket, se le avisa y desconecta tras el ack.
+      const ownerId =
+        typeof data.shift.openedBy === "string" && data.shift.openedBy.trim()
+          ? data.shift.openedBy.trim()
+          : current.employee.id;
+      notifyEmployeeSockets(
+        io,
+        ownerId,
+        "logout",
+        "Turno cerrado. Inicia sesión nuevamente.",
+      );
       return data;
     }, store, io);
 

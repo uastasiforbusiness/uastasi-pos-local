@@ -4,9 +4,9 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/esquema-v2.md` |
-| **Versión** | 1.1 — Aprobado para F2 |
+| **Versión** | 1.2 — Aprobado para F2/F3 |
 | **Fecha** | 18 de diciembre de 2026 |
-| **Documento padre** | `docs/reglas.md` v1.4 (§5, §8, §0.1) |
+| **Documento padre** | `docs/reglas.md` v1.7 (§5, §8, §0.1) |
 | **Documentos relacionados** | `docs/modulo-configuracion.md` v1.2 · `docs/modulo-impresion.md` |
 
 ---
@@ -88,7 +88,8 @@ CREATE TABLE sessions (
   created_at      TEXT NOT NULL,
   last_seen_at    TEXT NOT NULL,
   expires_at      TEXT NOT NULL,                -- fin de jornada
-  revoked_at      TEXT
+  revoked_at      TEXT,
+  revoked_reason  TEXT                          -- idle | logout | backup_restore | expired
 );
 CREATE INDEX idx_sessions_employee ON sessions(employee_id);
 

@@ -54,7 +54,7 @@
 
 ## F3 — Endurecimiento
 
-- [ ] **F3-01** Sesiones persistidas + idle timeout por rol sin cerrar fichaje (P-20, P-28) — nota F2-11: el módulo `acceso` ya persiste `sessions` y sobrevive reapertura (probado); falta conectar la composición raíz (`authHttp`/`socketServer`/`LocalPosStore`) y el idle timeout
+- [x] **F3-01** Sesiones persistidas + idle timeout por rol sin cerrar fichaje (P-20, P-28) ✅ 18 dic 2026: `pnpm check` verde; `pnpm test` **45 archivos / 450 pruebas** verdes (30.49 s); 12 pruebas nuevas de F3-01 (6 en `server/modules/acceso/acceso.test.ts`, 4 en `server/pos/store.test.ts`, 2 en `server/pos/socketServer.test.ts`); P-20 verde (idle revoca sesión con `revoked_reason=idle` y `reason=idle`, fichaje sigue abierto, reauth no duplica) y P-28 verde (`server/pos/authHttp.test.ts` 5/5 rate limit PIN); `sessions.revoked_reason` aditivo (DDL + `ensureColumn`), `LocalPosStore`/`authHttp`/`socketServer` usan sesiones SQLite persistentes (reinicio conserva tokens), job de expiración cada 2 s con `expireIdleSessions` y `auth:expired reason=idle` solo al socket del empleado, logout explícito y cierre de turno revocan sesión y cierran fichaje en v2 y blob, auditoría `expire_idle`/`close_shift_sessions` sin token; defaults `admin 10, cashier 10, waiter 10, kitchen 15, courier 10` (rango 5–15 validado); `docs/reglas.md` v1.7, `docs/esquema-v2.md` v1.2 y `docs/modulo-configuracion.md` v1.3. Deuda documentada: ruta tRPC `cash.close` (módulo Caja) no llama aún al cierre de sesiones/fichaje; la UI usa Socket.io `cash:close`
 - [ ] **F3-02** KDS idempotente con `seq` watermark y `kds:ack` (P-07)
 - [ ] **F3-03** Fallback a papel cuando KDS cae (RN-KDS-08)
 - [ ] **F3-04** Respaldos automáticos 15 min + cierre de turno + externo + health (P-27, P-19)

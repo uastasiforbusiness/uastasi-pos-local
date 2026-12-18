@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | Uastasi POS Local — La Recaída Bar |
 | **Propietario** | Gabriele Grasso |
-| **Versión** | 1.6 — Final |
+| **Versión** | 1.7 — Final |
 | **Fecha** | 17 de diciembre de 2026 |
 | **Base de código** | `github.com/uastasiforbusiness/uastasi-pos-local` |
 | **Alcance** | POS de restaurante-bar 100 % offline en LAN |
@@ -474,8 +474,8 @@ received/preparing/ready → cancelled
 ### 6.12 Acceso y sesiones 🟡
 
 - **RN-SES-01**: Rate limit de PIN: 5 intentos/5 min por socket + capa por IP (20) (ya existe ✅).
-- **RN-SES-02**: **Timeout por inactividad ≤ 15 min** con reautenticación (referencia PCI 8.2.8 [14]): por defecto **Caja 10 min** (configurable 5–15 min, §13), Mesero 10 min, Cocina 15 min, Admin 10 min. El timeout bloquea/cierra la sesión pero **NO cierra el fichaje** de asistencia. *(Pendiente.)*
-- **RN-SES-03**: Sesiones persisten en SQLite y sobreviven reinicio del server; expiración/rotación por jornada. *(Hoy viven en memoria: reiniciar desloguea a todos.)*
+- **RN-SES-02**: **Timeout por inactividad ≤ 15 min** con reautenticación (referencia PCI 8.2.8 [14]): por defecto **Caja 10 min** (configurable 5–15 min, §13), Mesero 10 min, Cocina 15 min, Admin 10 min, Repartidor 10 min. El timeout bloquea/cierra la sesión pero **NO cierra el fichaje** de asistencia. Implementado en F3-01: `resume` y el job de expiración revocan con `revoked_reason='idle'` y emiten `auth:expired { reason:'idle' }`.
+- **RN-SES-03**: Sesiones persisten en SQLite y sobreviven reinicio del server; expiración/rotación por jornada. Implementado en F3-01: `sessions.token_hash` (SHA-256), `idle_minutes` por rol, job periódico y `expires_at` de jornada; el cierre de turno revoca sesiones y cierra fichaje.
 - **RN-SES-04**: Reconexión de socket reautentica automáticamente con token vigente (ya existe ✅); restauración de respaldo fuerza relogin global (ya existe ✅).
 - **RN-SES-05**: Offline, la estación reconoce PINes previamente autenticados; nunca credenciales nuevas sin server [7].
 - **RN-SES-06**: Revisión de cuentas y privilegios cada 6 meses [15].
@@ -734,7 +734,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.4 | 18 dic 2026 | Idempotencia endurecida: replay con payload distinto se rechaza con `CONFLICT` y auditoría `idempotency_conflict`; el cliente genera y preserva `commandId` desde el primer intento; en producción la identidad tRPC solo proviene del Bearer token de sesión (se ignora `ctx.actor` inyectado); re-migración v1→v2 con no-op por hash, guardas `--force`, respaldo `.bak` verificado y reconciliación de stock deduplicada |
 | 1.5 | 18 dic 2026 | F2-17: `RN-PAG-07/08` distinguen efectivo asignado (`cash_assigned_cents`) y efectivo entregado (`cash_tendered_cents`) con vuelto en centavos; el cobro se valida antes de mutar estado y el reintento no requiere recargar; código `INSUFFICIENT_CASH_TENDERED`; columnas aditivas en `sales` |
 | 1.6 | 18 dic 2026 | F2-18: `RN-CAJ-07` define la titularidad del turno (`shifts.opened_by`): solo el titular cierra su turno, Admin puede cerrar otro con excepción auditada `close_foreign`, y un turno legacy sin titular solo lo cierra Admin; nuevo código `SHIFT_NOT_OWNER` mapeado a `FORBIDDEN`; guard `canCloseShift` en `middlewares/permissions.ts` |
+| 1.7 | 18 dic 2026 | F3-01: `RN-SES-02/03` implementadas (idle por rol, job de expiración, `auth:expired reason='idle'` sin cerrar fichaje, persistencia en `sessions`); columna aditiva `sessions.revoked_reason` (`idle`/`logout`/`backup_restore`/`expired`); cierre de turno revoca sesiones del titular y cierra su fichaje; defaults incluyen Repartidor 10 min |
 
 ---
 
-*Fin del documento v1.6. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.7. Toda modificación se versiona aquí antes de tocarse el código.*

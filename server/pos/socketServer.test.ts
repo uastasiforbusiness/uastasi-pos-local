@@ -8,6 +8,8 @@ import { io as createClient, type Socket } from "socket.io-client";
 import { registerPosSocket, type RegisterPosSocketOptions } from "./socketServer";
 import { LocalPosStore } from "./store";
 import { toCents } from "../../shared/money";
+import { hashSessionToken } from "../modules/acceso/service";
+import { getOpenAttendance } from "../modules/personal/service";
 
 process.env.UASTASI_INITIAL_ADMIN_PIN = "1234";
 
@@ -682,5 +684,76 @@ describe("Socket.io POS local — eventos incrementales por rol (F2-08)", () => 
     expect(received.admin).toHaveLength(2);
     expect(received.cashier).toHaveLength(2);
     expect(received.kitchen).toHaveLength(0);
+  });
+});
+
+describe("Socket.io POS local — expiración por idle (F3-01)", () => {
+  it("el job de expiración revoca sesiones idle, emite auth:expired reason='idle' solo al empleado y no cierra fichaje", async () => {
+    const store = createStoreFixture("uastasi-socket-idle-job-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store, { sessionExpiryIntervalMs: 25 });
+    const admin = await openSocket(url, sessions.admin.token);
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const adminExpired = vi.fn();
+    admin.on("auth:expired", adminExpired);
+    const expired = waitForEvent<{ reason: string; message?: string }>(cashier, "auth:expired");
+    const disconnected = Promise.withResolvers<void>();
+    cashier.once("disconnect", () => disconnected.resolve());
+
+    const db = store.getDatabaseClient().connection;
+    db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(
+      new Date(Date.now() - 11 * 60_000).toISOString(),
+      hashSessionToken(sessions.cashier.token),
+    );
+
+    const payload = await expired;
+    await disconnected.promise;
+    expect(payload.reason).toBe("idle");
+    expect(payload.message).toContain("inactividad");
+    expect(cashier.connected).toBe(false);
+    expect(admin.connected).toBe(true);
+    expect(adminExpired).not.toHaveBeenCalled();
+    expect(getOpenAttendance(db, sessions.cashier.employee.id)).not.toBeNull();
+    expect(getOpenAttendance(db, sessions.admin.employee.id)).not.toBeNull();
+
+    const auditRows = db
+      .prepare("SELECT * FROM audit_log WHERE action = 'expire_idle'")
+      .all() as unknown[];
+    expect(auditRows.length).toBeGreaterThanOrEqual(1);
+    const rawAudit = JSON.stringify(auditRows);
+    expect(rawAudit).not.toContain(sessions.cashier.token);
+    expect(rawAudit).not.toContain(hashSessionToken(sessions.cashier.token));
+    expect(rawAudit).toContain(sessions.cashier.employee.id);
+    expect(rawAudit).toContain("idle");
+
+    const row = db
+      .prepare("SELECT revoked_reason FROM sessions WHERE token_hash = ?")
+      .get(hashSessionToken(sessions.cashier.token)) as { revoked_reason: string | null };
+    expect(row.revoked_reason).toBe("idle");
+
+    const reconnect = createSocket(url, { auth: { token: sessions.cashier.token } });
+    const reconnectError = await connectExpectingError(reconnect);
+    expect(reconnectError.message).toContain("AUTH_FAILED");
+  });
+
+  it("una acción de socket con sesión idle responde auth:expired con reason='idle'", async () => {
+    const store = createStoreFixture("uastasi-socket-idle-action-");
+    const sessions = bootstrapStore(store);
+    const { url } = await startSocketServer(store, { sessionExpiryIntervalMs: 0 });
+    const cashier = await openSocket(url, sessions.cashier.token);
+    const expired = waitForEvent<{ reason: string; message?: string }>(cashier, "auth:expired");
+
+    const db = store.getDatabaseClient().connection;
+    db.prepare("UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?").run(
+      new Date(Date.now() - 11 * 60_000).toISOString(),
+      hashSessionToken(sessions.cashier.token),
+    );
+
+    const request = emit(cashier, "state:request", {});
+    await expect(request).rejects.toThrow(/inactividad/);
+    const payload = await expired;
+    expect(payload.reason).toBe("idle");
+    expect(payload.message).toContain("inactividad");
+    expect(getOpenAttendance(db, sessions.cashier.employee.id)).not.toBeNull();
   });
 });

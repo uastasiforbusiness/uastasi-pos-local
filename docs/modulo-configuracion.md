@@ -4,10 +4,10 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.2 — Aprobado |
+| **Versión** | 1.3 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
-| **Documento padre** | `docs/reglas.md` v1.4 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
+| **Documento padre** | `docs/reglas.md` v1.7 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
 | **Documentos relacionados** | `docs/modulo-impresion.md` · `docs/esquema-v2.md` · `docs/plan-implementacion-ia.md` |
 
 ---
@@ -78,7 +78,7 @@ La revisión del repositorio (dic 2026; detalle completo en `docs/estado-actual-
 | Catálogo | 🟡 Parcial — CRUD de productos y recetas vía `product:save`/`recipe:save` | Sin categorías como tabla, sin flags combinables, sin `trackStock`, sin ruteo a impresora |
 | Impresión | ❌ Falta — solo `printOperationalTicket()` HTML con `window.print()` | Módulo completo por construir (`docs/modulo-impresion.md`) |
 | Respaldos | 🟡 Parcial — manual desde `backup:create` / `backup:restore` | Sin respaldo automático programado (RN-BAK-01/02) |
-| Sesiones y seguridad | 🟡 Parcial — rate limit PIN por socket/IP | Sin idle timeout por rol ni persistencia de sesiones |
+| Sesiones y seguridad | ✅ Sesiones persistidas con idle por rol y rate limit PIN | Sesiones en SQLite; expiración por inactividad sin cerrar fichaje |
 | Auditoría | 🟡 Parcial — log en el blob con tope de 500 entradas | Sin retención configurable, redacción ni alertas automáticas |
 
 ### 2.2 Justificación
@@ -538,13 +538,14 @@ CREATE TABLE sessions (
   created_at      TEXT NOT NULL,
   last_seen_at    TEXT NOT NULL,
   expires_at      TEXT NOT NULL,          -- fin de jornada
-  revoked_at      TEXT
+  revoked_at      TEXT,
+  revoked_reason  TEXT                    -- idle | logout | backup_restore | expired
 );
 ```
 
 **Reglas:**
 
-- **ESP-CFG-22**: Las sesiones **DEBEN** persistir en SQLite y sobrevivir reinicio del servidor (`RN-SES-03`). El almacenamiento en memoria actual se reemplaza en la Fase F3.
+- **ESP-CFG-22**: Las sesiones **DEBEN** persistir en SQLite y sobrevivir reinicio del servidor (`RN-SES-03`). Desde F3-01 la composición raíz (`LocalPosStore`/HTTP/Socket.io) usa `sessions` y un job de expiración por inactividad que emite `auth:expired` con `reason='idle'`.
 - **ESP-CFG-23**: El idle timeout se evalúa por rol (`RN-SES-02`, `D-02`): **caja 10 min** (configurable 5–15 min), mesero 10 min, cocina 15 min, admin 10 min. Los valores se configuran en `settings.session` y **nunca cierran fichajes abiertos** (`RN-PER-02`).
 
 ### 6.5 Estrategia de migración v1 → v2
