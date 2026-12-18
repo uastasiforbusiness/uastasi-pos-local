@@ -96,6 +96,11 @@ export const ReportsSettingsSchema = z
     labor_target_pct_min: z.number().int().min(0).max(100).default(25),
     labor_target_pct_max: z.number().int().min(0).max(100).default(35),
     low_stock_default: z.number().int().min(0).default(5),
+    cash_difference_percent: z.number().int().min(0).max(100).default(5),
+    cash_difference_cents: z.number().int().min(0).default(10_000),
+    max_discount_percent: z.number().int().min(0).max(100).default(20),
+    max_discount_cents: z.number().int().min(0).default(5_000),
+    fraud_signals_enabled: z.boolean().default(true),
   })
   .refine(value => value.labor_target_pct_min <= value.labor_target_pct_max, {
     message: "labor_target_pct_min no puede ser mayor que labor_target_pct_max.",

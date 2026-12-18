@@ -293,6 +293,11 @@ describe("ReportsSettingsSchema", () => {
       labor_target_pct_min: 25,
       labor_target_pct_max: 35,
       low_stock_default: 5,
+      cash_difference_percent: 5,
+      cash_difference_cents: 10_000,
+      max_discount_percent: 20,
+      max_discount_cents: 5_000,
+      fraud_signals_enabled: true,
     });
   });
 
