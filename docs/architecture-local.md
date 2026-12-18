@@ -165,7 +165,20 @@ La evidencia automática en Linux está en `server/trpc/settings-f4-05.test.ts` 
 7. Restaura un respaldo: escribe `RESTORE`, captura un motivo obligatorio, confirma y verifica que TODAS las estaciones piden PIN de nuevo. Revisa en Auditoría la entrada `respaldos/restore` con el motivo capturado y que el CSV no exponga secretos.
 8. En Seguridad verifica la lista de sesiones activas y que «Revocar» invalida la estación correspondiente; en Caja prueba apertura manual del cajón con motivo (si hay impresora de caja).
 
-> Nota de alcance: F4-03 (Delivery) y F4-04 (Reportes) siguen abiertos en `todo.md`; F4-05 conectó sus secciones a los endpoints existentes sin marcarlos como cerrados.
+> Nota de alcance: F4-03 (Delivery) sigue abierto en `todo.md`; F4-05 conectó su sección a los endpoints existentes sin marcarlo como cerrado.
+
+**Checklist manual F4-04 (Reportes operativos, CSV, umbrales y fraude) — PENDIENTE verificación en Windows/navegador**
+
+La evidencia automática en Linux está en `server/trpc/reports-f4-04.test.ts` (14 pruebas): alcance por turno del cajero, bloqueo de otros turnos/cajeros/umbrales/auditoría, filtros por fecha con reloj inyectado, paginado 50, CSV RFC 4180 con BOM/escaping, corte sin ventas fuera de turno, utilidad aproximada y umbrales que alteran las señales de F3-06. La comprobación manual es:
+
+1. Entra como cajero con un turno abierto propio y otra estación con otro turno/cajero; en Reportes confirma que solo aparecen las ventas de tu turno, sin selectores de turno/cajero ni panel de auditoría/fraude.
+2. Como cajero intenta abrir Settings o llamar `reports.admin.*` por API; debe responder `FORBIDDEN`/`PERMISSION_DENIED`.
+3. Como admin en Reportes prueba filtros de rango de fechas, turno, cajero y método de pago; confirma que el paginado «Siguiente/Anterior» avanza de 50 en 50 y que el corte de caja muestra esperado, contado y diferencia.
+4. Como admin descarga los cuatro CSV operativos (ventas, métodos, productos, corte) y ábrelos en Excel/LibreOffice: deben mostrar acentos/ñ correctos (BOM UTF-8), comillas/comas escapadas y todas las filas sin paginar.
+5. En Settings → Reportes cambia margen, diferencia de caja y descuento máximo; guarda, recarga y confirma persistencia. Fuera de 25–35 % debe advertir sin bloquear.
+6. Con una entrada de auditoría de diferencia de caja o descuento anómalo, activa/desactiva «Señales de fraude» y ajusta umbrales; confirma que la lista de señales aparece o desaparece en la vista Reportes admin. Abre «Ver entradas» y revisa el drill-down a `audit_log`.
+7. Exporta auditoría y señales desde Reportes y confirma en Auditoría los registros `reportes/report_export/export` con actor y filtros, sin secretos en el CSV.
+8. Confirma que la etiqueta «Utilidad aproximada» y su texto explicativo (no incluye mermas ni gastos fijos) son visibles en el reporte operativo y en Settings §13.
 
 ### 2.2 Decisión de automatización F3-10 (18 dic 2026)
 

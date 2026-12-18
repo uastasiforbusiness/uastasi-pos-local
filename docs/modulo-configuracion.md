@@ -4,7 +4,7 @@
 |---|---|
 | **Proyecto** | UASTASI POS Local — La Recaída Bar |
 | **Documento** | `docs/modulo-configuracion.md` |
-| **Versión** | 1.10 — Aprobado |
+| **Versión** | 1.11 — Aprobado |
 | **Fecha** | 18 de diciembre de 2026 |
 | **Propietario** | Gabriele Grasso |
 | **Documento padre** | `docs/reglas.md` v1.14 — Documento Maestro de Reglas de Negocio, Arquitectura y Operación |
@@ -283,7 +283,7 @@ CREATE INDEX idx_settings_category ON settings(category);
 | `session` | `session.idle_min_cashier`, `session.idle_min_waiter`, `session.idle_min_kitchen`, `session.idle_min_admin` | `SessionSettingsSchema` |
 | `security` | `security.pin_rate_socket`, `security.pin_rate_ip`, `security.audit_retention_days`, `security.next_account_review_date` (F4-05, fecha `YYYY-MM-DD` o `null`) | `SecuritySettingsSchema` |
 | `cash` | `cash.min_fund_cents`, `cash.movement_types`, `cash.rounding_cents` | `CashSettingsSchema` |
-| `reports` | `reports.labor_target_pct_min`, `reports.labor_target_pct_max`, `reports.low_stock_default` | `ReportsSettingsSchema` |
+| `reports` | `reports.labor_target_pct_min`, `reports.labor_target_pct_max`, `reports.low_stock_default`, `reports.cash_difference_percent`, `reports.cash_difference_cents`, `reports.max_discount_percent`, `reports.max_discount_cents`, `reports.fraud_signals_enabled` | `ReportsSettingsSchema` |
 | `backups` | `backups.interval_minutes`, `backups.external_path`, `backups.close_of_shift` | `BackupsSettingsSchema` |
 | `network` | `network.host_ip`, `network.port` | `NetworkSettingsSchema` |
 | `onboarding` | `onboarding.completed_at`, `onboarding.checklist`, `onboarding.no_printer_mode` | `OnboardingSettingsSchema` |
@@ -972,15 +972,16 @@ Todas las señales son cálculos en vivo sobre `audit_log`; cada una devuelve `e
 
 ### 8.13 Sección 13 — Reportes
 
-**Estado en el repo:** 🟡 Parcial (KPIs básicos en `buildReports()`)
+**Estado en el repo:** 🟢 Implementado en servidor y UI (F2-06 + F4-04): `buildReports()` y `reports.sales/shift` calculan KPIs, pagos, categorías, top productos, corte y utilidad aproximada; `reports.admin.*` cubre umbrales, señales de fraude y auditoría; Settings sección 13 y vista Reportes están conectadas.
 
 **Propósito:** configurar umbrales de KPIs y consultar reportes de auditoría/fraude (Admin-only, `ESP-CFG-27`). Los **reportes operativos del turno** del Cajero se consumen en su vista operativa de Reportes/Caja.
 
 **Funcionalidad:**
 
-1. **Umbrales configurables:** % laboral objetivo (25–35 %, `RN-REP-01`), stock bajo por defecto.
-2. **Separación de vistas:** reportes operativos del turno (Cajero/Admin en módulo Reportes) vs reportes de auditoría/fraude y configuración de umbrales (Admin-only aquí, `ESP-CFG-27`).
-3. **Exportación:** CSV en piloto *(PDF como mejora post-piloto)*.
+1. **Umbrales configurables (solo admin):** % laboral objetivo (25–35 %, `RN-REP-01`), stock bajo por defecto, diferencia de caja tolerable (% y MXN), descuento máximo por ticket (% y MXN) y switch de señales de fraude (`reports.fraud_signals_enabled`). Los umbrales alimentan `auditoria.fraudSignals` (F3-06).
+2. **Separación de vistas:** reportes operativos del turno (Caja/Admin en módulo Reportes) vs reportes de auditoría/fraude y configuración de umbrales (Admin-only aquí, `ESP-CFG-27`). El cajero solo consulta su turno abierto actual; nunca otro turno, otro cajero, umbrales ni auditoría.
+3. **Exportación:** CSV operativo (ventas, métodos de pago, productos vendidos y corte de caja) y CSV de auditoría filtrado, ambos RFC 4180 con BOM UTF-8, descarga directa vía Blob; cada exportación registra actor, reporte y filtros en `audit_log`.
+4. **Listados:** paginados de 50 en 50 (máximo 100 por página); exportación sin paginado hasta 10 000 filas. Filtros de fecha, turno, cajero (solo admin) y método de pago.
 
 **Reglas:**
 
@@ -1180,11 +1181,24 @@ audit.fraudAlerts.list(input: AuditFilterInput): FraudSignal[] // alias de solo 
 ### 9.10 `reports.ts` *(delega a `reportes/service.ts` y `configuracion/service.ts`)*
 
 ```text
-reports.thresholds.get(): { laborTargetMin: number; laborTargetMax: number; lowStockDefault: number }
-reports.thresholds.set(input: ThresholdsInput & { commandId: string }): { ok: true } // solo admin
-reports.operational.list(input: { shiftId?: string }): OperationalReport              // vista operativa Caja/Admin
-reports.audit.list(input: AuditReportFilterInput): AuditReport                        // solo admin (ESP-CFG-27)
+reports.thresholds.get(): { laborTargetMin; laborTargetMax; lowStockDefault } // compatibilidad F2-10, solo admin
+reports.thresholds.set(input: ThresholdsInput & { commandId: string }): { ok: true } // compatibilidad F2-10
+reports.operational.list/csv(input: OperationalFilter): OperationalReport | CsvFile     // compatibilidad; Caja/Admin
+reports.audit.list(input: AuditReportFilterInput): AuditReport                          // compatibilidad; solo admin
+reports.sales.list(input: { shiftId?; from?; to?; now?; cashierId?; paymentMethod?; page?; pageSize? }): SalesReportPage // Caja/Admin; cajero scope=su turno
+reports.sales.csv(input: SalesFilter & { dataset?: 'sales'|'payments'|'products'|'cash' }): CsvFile // Caja/Admin; exportación auditada
+reports.shift.list(): { shifts: Shift[]; cashiers: Array<{ id; name; role }> } // Caja/Admin
+reports.shift.summary(input: SalesFilter): ShiftReport                                 // Caja/Admin
+reports.admin.thresholds.get(): ReportThresholds & { warnings: string[] }              // solo admin
+reports.admin.thresholds.set(input: ReportThresholds & { commandId: string }): { ok: true } // solo admin
+reports.admin.fraudSignals.list(input: { from?; to?; page?; pageSize? }): FraudSignalsPage // solo admin
+reports.admin.fraudSignals.entries(input: { ids: string[] }): AuditEntry[]              // solo admin, drill-down F3-06
+reports.admin.fraudSignals.csv(input: { from?; to? }): CsvFile                           // solo admin
+reports.admin.audit.list(input: AuditFilter & { page?; pageSize? }): AuditPageResult     // solo admin
+reports.admin.audit.csv(input: AuditReportFilterInput): CsvFile                        // solo admin, reutiliza exportación F3-06
 ```
+
+> Los CSV usan RFC 4180, escapan comillas/comas/saltos de línea y anteponen BOM UTF-8 para Excel. Las exportaciones registran `reportes/report_export/export` en `audit_log` con actor, filtros y conteo.
 
 ### 9.11 `network.ts` *(delega a `tiempo-real` / `plataforma`)*
 
@@ -1496,6 +1510,8 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 | 1.7 | 18 dic 2026 | Buffy | F3-06: retención ≥365 con `RETENTION_BELOW_MINIMUM`, exportación CSV sin secretos (`audit.exportCsv`), visor paginado con filtros, señales de fraude (`audit.fraudSignals`: cancelación sospechosa/frecuente, diferencia de caja, ajuste negativo de inventario, descuento anómalo) y estructura de archivo `archive/audit-YYYYMM.jsonl` (job post-piloto F3-06b) |
 | 1.9 | 18 dic 2026 | Buffy | F3-07: categoría `https` (`https.enabled=false`, `https.port=3443`), certificado autofirmado local con SAN y fallback HTTP con warning; documentación de riesgos en `docs/architecture-local.md` |
 | 1.8 | 18 dic 2026 | Buffy | F3-08: sección 2 conectada a `business.profile.state/validate/configure`, UI con selector de perfil, toggles heredado/override, coherencia visual y bloqueo por comandas; override La Recaída `bar` (`kitchen.enabled=true`, `bar.enabled=true`), runtime de flags en Comandas/Impresión (`expo_ticket`), payloads `profile:changed { from, to, actor_id }` y `featureFlags:updated { flags_diff, actor_id }` por Socket.io |
+| 1.10 | 18 dic 2026 | Buffy | F4-05: 15 secciones conectadas a tRPC, panel de red/estaciones/health, respaldos con restore motivo+`RESTORE` que invalida sesiones, apertura de cajón con motivo, sesiones activas/revocación y accesibilidad de teclado |
+| 1.11 | 18 dic 2026 | Buffy | F4-04: umbrales de reportes (margen 25–35 %, diferencia de caja, descuento máximo y switch de señales de fraude), reportes por turno paginados, CSV operativo/auditoría RFC 4180 con BOM y exportación auditada, alcance estricto del cajero, etiqueta de utilidad aproximada y panel admin de señales con drill-down a `audit_log` |
 
 **Instrucciones de versionado:**
 
@@ -1504,4 +1520,4 @@ Las fuentes externas son las mismas que el Documento Maestro §15. Se referencia
 
 ---
 
-*Fin del documento v1.9. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.11. Toda modificación se versiona aquí antes de tocarse el código.*

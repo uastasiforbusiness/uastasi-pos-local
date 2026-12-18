@@ -634,13 +634,14 @@ Todos los procedimientos son adaptadores delgados: validan Zod, aplican el guard
 | `payments` | `paymentMethods.list`, `paymentMethods.update` |
 | `security` | `idleTimeouts.get/set`, `rateLimit.get/set` |
 | `audit` | `list`, `export`, `exportCsv`, `retention.get/set`, `fraudSignals`, `fraudAlerts.list` |
-| `reports` | `thresholds.get/set`, `operational.list`, `audit.list` |
+| `reports` | `thresholds.get/set`, `operational.list/csv`, `audit.list/csv`, `sales.list/csv`, `shift.list/summary`, `admin.thresholds.get/set`, `admin.fraudSignals.list/entries/csv`, `admin.audit.list/csv` |
 | `network` | `status`, `stations`, `health` |
 | `backups` | `list`, `create`, `restore`, `schedule.get/set` |
 | `catalog` | `categories.list/create/update/deactivate`, `products.list/create/update/deactivate/adjustStock`, `recipes.get/set` |
 
 **Guard por rol:** todos los procedimientos de administración son `admin` salvo:
-- `reports.operational.list`: `admin`, `cashier`.
+- `reports.operational.list/csv`, `reports.sales.list/csv`, `reports.shift.list/summary`: `admin`, `cashier` (el cajero queda limitado a su turno abierto actual).
+- `reports.admin.*` y `reports.audit.*`: solo `admin`.
 - `tables.zones.list` / `tables.tables.list`: `admin`, `cashier`, `waiter` (lectura).
 - `network.status` / `network.health`: `admin`, `cashier` (lectura).
 - `printers.printJobs.list`: `admin`, `cashier` (lectura).

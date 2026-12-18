@@ -76,15 +76,23 @@ function formatUptime(seconds: number): string {
   return `${hours} h ${minutes} min`;
 }
 
-function triggerCsvDownload(file: { fileUrl: string; fileName: string }): void {
+function triggerCsvDownload(file: { fileUrl: string; fileName: string; csv?: string }): void {
   if (typeof document === "undefined") return;
   const anchor = document.createElement("a");
-  anchor.href = file.fileUrl;
+  let objectUrl: string | null = null;
+  if (file.csv !== undefined) {
+    const blob = new Blob([file.csv], { type: "text/csv;charset=utf-8" });
+    objectUrl = URL.createObjectURL(blob);
+    anchor.href = objectUrl;
+  } else {
+    anchor.href = file.fileUrl;
+  }
   anchor.download = file.fileName;
   anchor.rel = "noopener";
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
+  if (objectUrl) setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
 }
 
 function unavailable(section: string): Error {
@@ -1556,10 +1564,10 @@ export function useTrpcAuditAdapter(): AuditSectionProps {
 /** Sección 13: umbrales de reportes y exportación CSV (F4-05). */
 export function useTrpcReportsAdapter(): ReportsSectionProps {
   const utils = trpc.useUtils();
-  const thresholdsQuery = trpc.reports.thresholds.get.useQuery(undefined, { retry: false });
-  const operationalQuery = trpc.reports.operational.list.useQuery(undefined, { retry: false });
-  const auditQuery = trpc.reports.audit.list.useQuery({ limit: 200 }, { retry: false });
-  const saveThresholds = trpc.reports.thresholds.set.useMutation();
+  const thresholdsQuery = trpc.reports.admin.thresholds.get.useQuery(undefined, { retry: false });
+  const operationalQuery = trpc.reports.shift.summary.useQuery(undefined, { retry: false });
+  const auditQuery = trpc.reports.admin.audit.list.useQuery({ page: 1, pageSize: 1 }, { retry: false });
+  const saveThresholds = trpc.reports.admin.thresholds.set.useMutation();
 
   const data = useMemo<ReportsSectionProps["data"]>(() => {
     const thresholds = thresholdsQuery.data;
@@ -1567,11 +1575,13 @@ export function useTrpcReportsAdapter(): ReportsSectionProps {
       laborTargetMin: thresholds?.laborTargetMin ?? 25,
       laborTargetMax: thresholds?.laborTargetMax ?? 35,
       lowStockDefault: thresholds?.lowStockDefault ?? 5,
+      cashDifferencePercent: thresholds?.cashDifferencePercent ?? 5,
+      cashDifferencePesos: centsToPesosInput(thresholds?.cashDifferenceCents ?? 10_000),
+      maxDiscountPercent: thresholds?.maxDiscountPercent ?? 20,
+      maxDiscountPesos: centsToPesosInput(thresholds?.maxDiscountCents ?? 5_000),
+      fraudSignalsEnabled: thresholds?.fraudSignalsEnabled ?? true,
     };
-    const warnings: string[] = [];
-    if (form.laborTargetMin > form.laborTargetMax) {
-      warnings.push("El objetivo laboral mínimo no puede ser mayor que el máximo.");
-    }
+    const warnings = thresholds?.warnings ?? [];
     const operational = operationalQuery.data;
     const audit = auditQuery.data;
     const reports: ReportsSectionProps["data"]["reports"] = [];
@@ -1597,11 +1607,7 @@ export function useTrpcReportsAdapter(): ReportsSectionProps {
         title: "Reporte de auditoría",
         description: `${audit.total} entrada(s) en el rango consultado`,
         updatedLabel: formatDateTime(audit.generatedAt),
-        metrics: [
-          { label: "Entradas", value: String(audit.total) },
-          { label: "Módulos", value: String(Object.keys(audit.summary.byModule).length) },
-          { label: "Acciones", value: String(Object.keys(audit.summary.byAction).length) },
-        ],
+        metrics: [{ label: "Entradas", value: String(audit.total) }],
       });
     }
     return { form, warnings, reports };
@@ -1617,10 +1623,20 @@ export function useTrpcReportsAdapter(): ReportsSectionProps {
       auditQuery.error?.message ??
       null,
     onSave: async (draft, context) => {
+      const cashDifferenceCents = parsePesosToCents(draft.cashDifferencePesos);
+      const maxDiscountCents = parsePesosToCents(draft.maxDiscountPesos);
+      if (cashDifferenceCents === null || maxDiscountCents === null) {
+        throw new Error("Revisa los montos en MXN: deben ser cantidades válidas.");
+      }
       const parsed = ReportsSettingsSchema.safeParse({
         labor_target_pct_min: draft.laborTargetMin,
         labor_target_pct_max: draft.laborTargetMax,
         low_stock_default: draft.lowStockDefault,
+        cash_difference_percent: draft.cashDifferencePercent,
+        cash_difference_cents: cashDifferenceCents,
+        max_discount_percent: draft.maxDiscountPercent,
+        max_discount_cents: maxDiscountCents,
+        fraud_signals_enabled: draft.fraudSignalsEnabled,
       });
       if (!parsed.success) throw new Error(firstZodMessage(parsed.error));
       await saveThresholds.mutateAsync({
@@ -1628,20 +1644,33 @@ export function useTrpcReportsAdapter(): ReportsSectionProps {
         laborTargetMin: parsed.data.labor_target_pct_min,
         laborTargetMax: parsed.data.labor_target_pct_max,
         lowStockDefault: parsed.data.low_stock_default,
+        cashDifferencePercent: parsed.data.cash_difference_percent,
+        cashDifferenceCents: parsed.data.cash_difference_cents,
+        maxDiscountPercent: parsed.data.max_discount_percent,
+        maxDiscountCents: parsed.data.max_discount_cents,
+        fraudSignalsEnabled: parsed.data.fraud_signals_enabled,
       });
       await Promise.all([
-        utils.reports.thresholds.get.invalidate(),
-        utils.reports.operational.list.invalidate(),
-        utils.reports.audit.list.invalidate(),
+        utils.reports.admin.thresholds.get.invalidate(),
+        utils.reports.shift.summary.invalidate(),
+        utils.reports.sales.list.invalidate(),
+        utils.reports.admin.audit.list.invalidate(),
       ]);
     },
-    onExport: async reportId => {
+    onExport: async (reportId, range) => {
       if (reportId === "audit") {
-        const file = await utils.reports.audit.csv.fetch({ limit: 1000 });
+        const file = await utils.reports.admin.audit.csv.fetch({
+          from: range?.from,
+          to: range?.to,
+        });
         triggerCsvDownload(file);
         return;
       }
-      const file = await utils.reports.operational.csv.fetch({});
+      const file = await utils.reports.sales.csv.fetch({
+        dataset: "sales",
+        from: range?.from,
+        to: range?.to,
+      });
       triggerCsvDownload(file);
     },
   };
@@ -2029,7 +2058,16 @@ export function createStubSettingsAdapters(): SettingsSectionAdapters {
     },
     reports: {
       data: {
-        form: { laborTargetMin: 25, laborTargetMax: 35, lowStockDefault: 5 },
+        form: {
+          laborTargetMin: 25,
+          laborTargetMax: 35,
+          lowStockDefault: 5,
+          cashDifferencePercent: 5,
+          cashDifferencePesos: "100",
+          maxDiscountPercent: 20,
+          maxDiscountPesos: "50",
+          fraudSignalsEnabled: true,
+        },
         warnings: [],
         reports: [],
       },
