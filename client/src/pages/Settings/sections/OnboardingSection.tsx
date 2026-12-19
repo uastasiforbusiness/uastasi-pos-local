@@ -45,6 +45,7 @@ const statusPresentation: Record<OnboardingItem["status"], { label: string; tone
 export function OnboardingSection({ data, onNavigate, onEnableNoPrinterMode, onComplete, ...state }: OnboardingSectionProps) {
   const [reason, setReason] = useState("");
   const action = useSettingsAction();
+  const hasBlockingPending = data.items.some(item => item.blocking && item.status !== "done");
 
   return (
     <SectionShell
@@ -104,7 +105,8 @@ export function OnboardingSection({ data, onNavigate, onEnableNoPrinterMode, onC
           <Panel title="Finalizar activación" description="El servidor sólo confirmará si todos los pasos bloqueantes están resueltos.">
             <p className="mb-4 text-sm leading-6 text-[var(--muted)]">Al completar, el PIN inicial desechable se purga y se liberan los módulos operativos.</p>
             {action.error ? <p role="alert" className="mb-3 text-sm text-[var(--accent-dark)]">{action.error}</p> : null}
-            <Button type="button" className="bg-[var(--pine)] text-white" disabled={action.hasPending} onClick={() => void action.execute("complete", onComplete, "Activación inicial completada.")}>
+            {hasBlockingPending ? <p className="mb-3 text-xs text-[var(--muted)]">Resuelve primero los pasos bloqueantes pendientes.</p> : null}
+            <Button type="button" className="bg-[var(--pine)] text-white" disabled={action.hasPending || hasBlockingPending} onClick={() => void action.execute("complete", onComplete, "Activación inicial completada.")}>
               <Check aria-hidden="true" /> Completar activación
             </Button>
           </Panel>

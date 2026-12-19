@@ -51,7 +51,7 @@ export interface TablesSectionProps extends SectionState {
   data: {
     zones: ZoneRow[];
     tables: DiningTableRow[];
-    profiles: Array<{ id: string; name: string }>;
+    profiles: Array<{ id: string; name: string; active?: boolean }>;
   };
   onSaveZone: SettingsMutation<ZoneForm>;
   onSaveTable: SettingsMutation<DiningTableForm>;
@@ -59,8 +59,13 @@ export interface TablesSectionProps extends SectionState {
   onDeactivateTable: (id: string, context: CommandContext) => void | Promise<void>;
 }
 
+/** Prefiere el perfil activo del negocio; `profiles[0]` no representa la configuración vigente. */
+function defaultProfileId(profiles: TablesSectionProps["data"]["profiles"]): string {
+  return (profiles.find(profile => profile.active) ?? profiles[0])?.id ?? "";
+}
+
 function emptyZone(profiles: TablesSectionProps["data"]["profiles"]): ZoneForm {
-  return { name: "", profileId: profiles[0]?.id ?? "", sortOrder: 0, layout: "grid", active: true };
+  return { name: "", profileId: defaultProfileId(profiles), sortOrder: 0, layout: "grid", active: true };
 }
 
 function emptyTable(zones: ZoneRow[]): DiningTableForm {
@@ -96,9 +101,9 @@ export function TablesSection({
   });
 
   useEffect(() => {
-    if (!zone.id && !zone.profileId && data.profiles[0]) {
-      setZone(current => ({ ...current, profileId: data.profiles[0]!.id }));
-    }
+    if (zone.id || zone.profileId) return;
+    const profileId = defaultProfileId(data.profiles);
+    if (profileId) setZone(current => ({ ...current, profileId }));
   }, [data.profiles, zone.id, zone.profileId]);
 
   useEffect(() => {

@@ -215,7 +215,7 @@ export function ProfileSection({ data, onSave, onValidate, isSaving, ...state }:
                     id={`feature-${feature.key}`}
                     checked={feature.enabled}
                     onCheckedChange={enabled => updateFeature(feature.key, { enabled, isOverride: true })}
-                    aria-label={`${feature.enabled ? "Desactivar" : "Activar"} ${feature.label}`}
+                    aria-label={feature.label}
                   />
                 </div>
               </div>

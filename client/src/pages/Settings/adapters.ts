@@ -817,6 +817,7 @@ export function useTrpcTablesAdapter(): TablesSectionProps {
   const profiles = (profilesQuery.data ?? []).map(profile => ({
     id: profile.id,
     name: profile.name,
+    active: profile.active,
   }));
 
   const data = useMemo<TablesSectionProps["data"]>(() => {

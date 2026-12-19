@@ -269,6 +269,8 @@ CREATE TABLE sales (
 );
 CREATE INDEX idx_sales_created ON sales(created_at);
 CREATE INDEX idx_sales_shift ON sales(shift_id);
+-- shift_id queda nullable solo por ventas históricas; toda venta nueva exige
+-- un turno de caja abierto y se registra con su shift_id (RN-PAG-09).
 
 CREATE TABLE sale_payments (
   id            TEXT PRIMARY KEY,
