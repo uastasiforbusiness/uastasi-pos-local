@@ -11,7 +11,15 @@ import { openShift } from "../caja/service";
 import { createOrder, getOrder, type ComandasMutationContext } from "../comandas/service";
 import { getStock, adjustInventory } from "../inventario/service";
 import { VentasEventEmitter, type VentasEvent } from "./events";
-import { getSale, listSales, registerSale, type VentasMutationContext } from "./service";
+import {
+  getSale,
+  initializePaymentMethods,
+  listPaymentMethods,
+  listSales,
+  registerSale,
+  savePaymentMethod,
+  type VentasMutationContext,
+} from "./service";
 
 const TS = "2026-12-18T10:00:00.000Z";
 const CATALOG_CONTEXT: CatalogoMutationContext = { actorId: "emp-admin", actorName: "Admin", updatedAt: TS };
@@ -329,6 +337,78 @@ describe("validación de cobro y vuelto (F2-17)", () => {
     ).toThrowError(/INVALID_INPUT/);
     expect(getOrder(client.connection, orderIds[0]!)?.paymentStatus).toBe("unpaid");
     expect(listSales(client.connection)).toHaveLength(0);
+  });
+
+  it("siembra los métodos canónicos activos en una base nueva", () => {
+    const client = createClient();
+    expect(listPaymentMethods(client.connection)).toEqual([]);
+
+    const seeded = initializePaymentMethods(client, {
+      actorId: "system",
+      actorName: "Sistema",
+      updatedAt: TS,
+    });
+
+    expect(seeded.inserted).toBe(4);
+    expect(seeded.methods).toEqual([
+      {
+        id: "pm-card",
+        code: "card",
+        name: "Tarjeta",
+        requiresChange: false,
+        opensDrawer: false,
+        active: true,
+      },
+      {
+        id: "pm-cash",
+        code: "cash",
+        name: "Efectivo",
+        requiresChange: true,
+        opensDrawer: true,
+        active: true,
+      },
+      {
+        id: "pm-mixed",
+        code: "mixed",
+        name: "Pago mixto",
+        requiresChange: false,
+        opensDrawer: false,
+        active: true,
+      },
+      {
+        id: "pm-transfer",
+        code: "transfer",
+        name: "Transferencia",
+        requiresChange: false,
+        opensDrawer: false,
+        active: true,
+      },
+    ]);
+  });
+
+  it("la siembra es idempotente y no reactiva ni renombra métodos del admin", () => {
+    const client = createClient();
+    initializePaymentMethods(client, { actorId: "system", actorName: "Sistema", updatedAt: TS });
+    client.withTransaction(tx =>
+      savePaymentMethod(tx, SALE_CONTEXT, {
+        code: "card",
+        name: "Tarjeta local",
+        active: false,
+      }),
+    );
+
+    const again = initializePaymentMethods(client, {
+      actorId: "system",
+      actorName: "Sistema",
+      updatedAt: TS,
+    });
+
+    expect(again.inserted).toBe(0);
+    expect(again.methods).toHaveLength(4);
+    expect(again.methods.find(method => method.code === "card")).toMatchObject({
+      name: "Tarjeta local",
+      active: false,
+    });
   });
 
   it("rechaza montos negativos sin persistir venta ni pagos", () => {

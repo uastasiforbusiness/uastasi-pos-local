@@ -1564,8 +1564,10 @@ export function evaluateOnboardingChecklist(
 export function getOnboardingStatus(db: SqliteDb): OnboardingStatus {
   const stored = readOnboardingSettings(db);
   const liveChecklist = evaluateOnboardingChecklist(db, stored.checklist);
-  const allLiveValid = liveChecklist.every(item => item.completed);
-  const completed = stored.completed_at !== null || allLiveValid;
+  // Cumplir los 7 pasos no finaliza solo: `completeOnboarding` debe auditar,
+  // purgar el PIN inicial y fijar completed_at. Si aquí se marcara completo
+  // por validación en vivo, la UI escondería el botón de finalizar.
+  const completed = stored.completed_at !== null;
   const checklist =
     stored.completed_at !== null
       ? ONBOARDING_STEPS.map(({ stepId }) => {

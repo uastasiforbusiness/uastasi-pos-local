@@ -28,6 +28,7 @@ import {
   resume as resumeSession,
 } from "../modules/acceso/service";
 import { mirrorLegacyEmployee } from "../modules/personal/service";
+import { initializePaymentMethods } from "../modules/ventas/service";
 import { PrintEvents, type PrintEvent } from "../modules/impresion/events";
 import { PrintJobsRepo } from "../modules/impresion/repo";
 import { createPrintService, createSqlitePrinterRegistry, type EnqueueJobInput, type PrintService } from "../modules/impresion/service";
@@ -778,6 +779,9 @@ export class LocalPosStore {
     applyCoreSchema(this.client.connection);
     // Semilla de configuración en arranque fresco (settings/feature_flags/business_profile).
     initializeConfiguration(this.client, { actorId: "system", actorName: "Sistema", updatedAt: now() });
+    // Métodos de pago canónicos en arranque fresco: sin ellos el paso 6 del
+    // onboarding era imposible en una base v2 nueva (Pagos solo edita existentes).
+    initializePaymentMethods(this.client, { actorId: "system", actorName: "Sistema", updatedAt: now() });
     // Única invocación de la migración v1→v2 en el arranque.
     migrateV1ToV2(this.client);
     this.printService = this.createPrintService(this.client.connection);

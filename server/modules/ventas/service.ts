@@ -11,7 +11,7 @@
  */
 
 import { randomUUID } from "node:crypto";
-import type { PosTransaction } from "../../db/client";
+import type { PosDbClient, PosTransaction } from "../../db/client";
 import type { SqliteDb } from "../../db/sqlite";
 import { percentOfCents, sumCents } from "../../../shared/money";
 import type {
@@ -389,6 +389,67 @@ export function registerSale(
   });
 
   return toSale(row, input.orderIds, payments);
+}
+
+/**
+ * Catálogo canónico de métodos de pago. Los códigos son cerrados por esquema;
+ * una instalación nueva debe nacer con ellos para que Pagos pueda activarlos
+ * o desactivarlos y el paso 6 del onboarding sea completable sin migración
+ * legacy. Coincide con la siembra histórica de `v2MigrationMapping`.
+ */
+export const DEFAULT_PAYMENT_METHODS: ReadonlyArray<{
+  id: string;
+  code: PaymentMethod;
+  name: string;
+  requiresChange: boolean;
+  opensDrawer: boolean;
+}> = [
+  { id: "pm-cash", code: "cash", name: "Efectivo", requiresChange: true, opensDrawer: true },
+  { id: "pm-card", code: "card", name: "Tarjeta", requiresChange: false, opensDrawer: false },
+  {
+    id: "pm-transfer",
+    code: "transfer",
+    name: "Transferencia",
+    requiresChange: false,
+    opensDrawer: false,
+  },
+  { id: "pm-mixed", code: "mixed", name: "Pago mixto", requiresChange: false, opensDrawer: false },
+];
+
+/**
+ * Siembra los métodos canónicos que falten, activos. Es idempotente y no
+ * pisa filas existentes: si el admin desactivó o renombró un método, el
+ * arranque siguiente respeta esa decisión.
+ */
+export function seedDefaultPaymentMethods(
+  tx: PosTransaction,
+  context: VentasMutationContext,
+): { inserted: number; methods: PaymentMethodEntry[] } {
+  const repo = new VentasRepo(tx.connection);
+  repo.ensureSchema();
+  let inserted = 0;
+  for (const method of DEFAULT_PAYMENT_METHODS) {
+    const created = repo.insertPaymentMethodIfMissing({
+      id: method.id,
+      code: method.code,
+      name: method.name,
+      requires_change: method.requiresChange ? 1 : 0,
+      opens_drawer: method.opensDrawer ? 1 : 0,
+      active: 1,
+      updated_by: context.actorId,
+      updated_at: nowOf(context),
+    });
+    if (created) inserted += 1;
+  }
+  return { inserted, methods: repo.listPaymentMethods().map(toPaymentMethod) };
+}
+
+/** Siembra los métodos de pago abriendo su propia transacción (arranque). */
+export function initializePaymentMethods(
+  client: PosDbClient,
+  context: VentasMutationContext,
+): { inserted: number; methods: PaymentMethodEntry[] } {
+  return client.withTransaction(tx => seedDefaultPaymentMethods(tx, context));
 }
 
 /** Alta/actualización del catálogo de métodos de pago (`payment_methods`). */

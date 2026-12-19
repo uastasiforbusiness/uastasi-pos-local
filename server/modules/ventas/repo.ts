@@ -111,6 +111,25 @@ export class VentasRepo {
       .all() as PaymentMethodRow[];
   }
 
+  /** Siembra un método canónico solo si su código todavía no existe. */
+  insertPaymentMethodIfMissing(row: PaymentMethodRow): boolean {
+    const result = this.db
+      .prepare(
+        `INSERT OR IGNORE INTO payment_methods (${METHOD_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        row.id,
+        row.code,
+        row.name,
+        row.requires_change,
+        row.opens_drawer,
+        row.active,
+        row.updated_by,
+        row.updated_at,
+      );
+    return Number(result.changes) > 0;
+  }
+
   upsertPaymentMethod(row: PaymentMethodRow): void {
     this.db
       .prepare(

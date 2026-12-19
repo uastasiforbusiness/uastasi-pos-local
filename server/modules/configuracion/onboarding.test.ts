@@ -10,7 +10,7 @@ import { createCategory, saveProduct } from "../catalogo/service";
 import { createOrder, updateOrderStatus } from "../comandas/service";
 import { createZone } from "../mesas/service";
 import { createEmployee, updateEmployee } from "../personal/service";
-import { savePaymentMethod } from "../ventas/service";
+import { initializePaymentMethods, savePaymentMethod } from "../ventas/service";
 import {
   ConfiguracionError,
   ONBOARDING_STEPS,
@@ -191,6 +191,25 @@ describe("onboarding F3-05", () => {
     expect(fresh.checklist.slice(1).every(item => !item.completed)).toBe(true);
   });
 
+  it("la siembra de arranque cumple el paso 6 sin migración legacy", () => {
+    const client = createClient();
+    expect(getOnboardingStatus(client.connection).checklist[5]).toMatchObject({
+      stepId: 6,
+      completed: false,
+    });
+
+    initializePaymentMethods(client, {
+      actorId: "system",
+      actorName: "Sistema",
+      updatedAt: "2026-12-18T10:00:00.000Z",
+    });
+
+    expect(getOnboardingStatus(client.connection).checklist[5]).toMatchObject({
+      stepId: 6,
+      completed: true,
+    });
+  });
+
   it("valida cada paso contra datos reales y respeta el orden", () => {
     const client = createClient();
 
@@ -259,8 +278,20 @@ describe("onboarding F3-05", () => {
 
     seedTestPrint(client, printerId, "done");
     const ready = getOnboardingStatus(client.connection);
-    expect(ready.checklist[6]).toMatchObject({ stepId: 7, completed: true });
-    expect(ready.completed).toBe(true);
+    expect(ready.checklist.every(item => item.completed)).toBe(true);
+    // Listo para finalizar no es lo mismo que finalizado: falta la acción
+    // explícita que audita y purga el PIN inicial.
+    expect(ready.completed).toBe(false);
+    expect(ready.completedAt).toBeNull();
+    expect(() => assertOnboardingComplete(client.connection)).toThrowError(
+      expect.objectContaining({ code: "ONBOARDING_INCOMPLETE" }),
+    );
+
+    const completed = client.withTransaction(tx =>
+      completeOnboarding(tx, context("cmd-complete-p15")),
+    );
+    expect(completed.completed).toBe(true);
+    expect(completed.completedAt).not.toBeNull();
     expect(() => assertOnboardingComplete(client.connection)).not.toThrow();
   });
 
