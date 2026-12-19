@@ -140,17 +140,20 @@ export default function Home() {
       case "reports":
         return <ReportsView role={role} />;
       case "settings":
-        return role === "admin" ? (
-          <SettingsRoute
-            sessionLabel={`${activeSession.employee.name} · Administrador`}
-            onExit={() => go("pos")}
-          />
-        ) : (
-          <section className="panel-card" role="alert">
-            Acceso restringido a administradores.
-          </section>
-        );
+        // Solo admin puede tener esta vista (ver early return antes del shell).
+        return null;
     }
+  }
+
+  // Configuración es una pantalla completa con su propia navegación lateral:
+  // se renderiza fuera del shell del POS para no duplicar sidebars ni headers.
+  if (activeView === "settings" && role === "admin") {
+    return (
+      <SettingsRoute
+        sessionLabel={`${activeSession.employee.name} · Administrador`}
+        onExit={() => go("pos")}
+      />
+    );
   }
 
   return (
