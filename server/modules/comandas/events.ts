@@ -63,19 +63,37 @@ export type ComandasEvent =
 
 export type ComandasEventListener = (event: ComandasEvent) => void;
 
+const globalListeners = new Set<ComandasEventListener>();
+
+/**
+ * Suscribe el adaptador de Tiempo Real (Socket.io) a los eventos del módulo.
+ * El servicio sigue sin conocer Socket.io; el composition root conecta ambos.
+ */
+export function subscribeComandasEvents(listener: ComandasEventListener): () => void {
+  globalListeners.add(listener);
+  return () => {
+    globalListeners.delete(listener);
+  };
+}
+
 /** Emisor tipado del módulo; el servicio no conoce a los consumidores. */
 export class ComandasEventEmitter {
   constructor(private readonly listener?: ComandasEventListener) {}
 
+  private dispatch(event: ComandasEvent): void {
+    this.listener?.(event);
+    for (const listener of Array.from(globalListeners)) listener(event);
+  }
+
   orderCreated(payload: OrderCreatedPayload): void {
-    this.listener?.({ type: ComandasEvents.OrderCreated, payload });
+    this.dispatch({ type: ComandasEvents.OrderCreated, payload });
   }
 
   orderStatusChanged(payload: OrderStatusChangedPayload): void {
-    this.listener?.({ type: ComandasEvents.OrderStatusChanged, payload });
+    this.dispatch({ type: ComandasEvents.OrderStatusChanged, payload });
   }
 
   kdsFallbackActivated(payload: KdsFallbackActivatedPayload): void {
-    this.listener?.({ type: ComandasEvents.KdsFallbackActivated, payload });
+    this.dispatch({ type: ComandasEvents.KdsFallbackActivated, payload });
   }
 }

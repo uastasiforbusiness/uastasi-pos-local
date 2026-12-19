@@ -18,7 +18,11 @@ import { getDelivery } from "../delivery/service";
 import { createTable, createZone, transferTable } from "../mesas/service";
 import { closeShift, expectedCashCents, openShift } from "../caja/service";
 import { registerSale } from "../ventas/service";
-import { ComandasEventEmitter, type ComandasEvent } from "./events";
+import {
+  ComandasEventEmitter,
+  subscribeComandasEvents,
+  type ComandasEvent,
+} from "./events";
 import {
   createOrder,
   createTableOrdersPort,
@@ -183,6 +187,26 @@ describe("módulo Comandas (F2-05)", () => {
           event.type === "kds:fallback_activated" && event.payload.fallbackStatus === "missing_printer",
       ),
     ).toBe(true);
+  });
+
+  it("publica order:created/statusChanged a suscriptores globales sin emisor inyectado", () => {
+    const client = createClient();
+    const { burger } = setupCatalog(client);
+    const events: ComandasEvent[] = [];
+    const unsubscribe = subscribeComandasEvents(event => events.push(event));
+    try {
+      const { orderIds } = client.withTransaction(tx =>
+        createOrder(tx, CONTEXT, { origin: "direct", items: [{ productId: burger.id, qty: 1 }] }),
+      );
+      client.withTransaction(tx =>
+        updateOrderStatus(tx, CONTEXT, { orderId: orderIds[0]!, status: "preparing" }),
+      );
+    } finally {
+      unsubscribe();
+    }
+
+    expect(events.filter(event => event.type === "order:created")).toHaveLength(1);
+    expect(events.filter(event => event.type === "order:statusChanged")).toHaveLength(1);
   });
 
   it("incrementa status_seq en cada transición e impide transiciones inválidas", () => {
