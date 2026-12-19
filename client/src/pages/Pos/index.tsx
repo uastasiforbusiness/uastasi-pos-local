@@ -206,8 +206,13 @@ export default function PosView({
             <p className="eyebrow">Nueva orden</p>
             <h2>Carrito de servicio</h2>
           </div>
-          <button className="clear-cart" onClick={() => setCart([])} disabled={!cart.length}>
-            <X size={17} />
+          <button
+            className="clear-cart"
+            onClick={() => setCart([])}
+            disabled={!cart.length}
+            aria-label="Vaciar carrito"
+          >
+            <X size={17} aria-hidden="true" />
           </button>
         </div>
         <div className="order-modes">

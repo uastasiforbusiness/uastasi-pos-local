@@ -100,6 +100,7 @@ export default function InventoryView({
         <div className="inline-form">
           <select
             className="field-control"
+            aria-label="Producto a ajustar"
             value={selectedProductId}
             onChange={event => setProductId(event.target.value)}
           >
