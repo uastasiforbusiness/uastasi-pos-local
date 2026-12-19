@@ -8,6 +8,7 @@ import {
   currentEventSeq,
   filterEventForSession,
   nextEventSeq,
+  reconcileEventSequence,
   projectStateForRole,
   rolesForRealtimeEvent,
 } from "./service";
@@ -202,5 +203,18 @@ describe("módulo Tiempo Real — snapshot y política de eventos (F2-08)", () =
     expect(nextEventSeq(client.connection)).toBe(2);
     expect(currentEventSeq(client.connection)).toBe(2);
     expect(nextEventSeq(client.connection)).toBe(3);
+  });
+
+  it("reconcilia la secuencia si quedó por detrás del outbox (sin reutilizar seq)", () => {
+    const client = createSequenceClient();
+    client.connection.exec(
+      `CREATE TABLE event_outbox (seq INTEGER NOT NULL UNIQUE);
+       INSERT INTO sequences (name, value) VALUES ('event', 0);
+       INSERT INTO event_outbox (seq) VALUES (1), (2), (3);`,
+    );
+    expect(reconcileEventSequence(client.connection)).toBe(3);
+    expect(nextEventSeq(client.connection)).toBe(4);
+    // Idempotente: reconciliar de nuevo no retrocede ni salta.
+    expect(reconcileEventSequence(client.connection)).toBe(4);
   });
 });

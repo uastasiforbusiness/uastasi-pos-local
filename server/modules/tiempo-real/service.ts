@@ -140,6 +140,26 @@ export function currentEventSeq(db: SqliteDb): number {
   }
 }
 
+/**
+ * Sana bases donde la secuencia quedó por detrás del outbox (migraciones que
+ * la reseteaban a 0): sin esto se reutilizan `seq` ya emitidos y las pantallas
+ * descartan avisos nuevos por dedupe. Idempotente; se llama al arrancar.
+ */
+export function reconcileEventSequence(db: SqliteDb): number {
+  try {
+    const outbox = db
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_outbox")
+      .get() as { max_seq: number };
+    const target = Math.max(currentEventSeq(db), Number(outbox.max_seq));
+    db.prepare(
+      "INSERT INTO sequences (name, value) VALUES ('event', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value",
+    ).run(target);
+    return target;
+  } catch {
+    return currentEventSeq(db);
+  }
+}
+
 /** Toma el siguiente entero monotónico global para un evento incremental. */
 export function nextEventSeq(db: SqliteDb): number {
   db.prepare("INSERT INTO sequences (name, value) VALUES ('event', 0) ON CONFLICT(name) DO NOTHING").run();

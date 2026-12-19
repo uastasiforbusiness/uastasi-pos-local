@@ -137,6 +137,13 @@ const productDeactivateSchema = z.object({
   id: z.string().trim().min(1, "id es obligatorio"),
 });
 
+const movementsListSchema = z
+  .object({
+    productId: z.string().trim().min(1).optional(),
+    limit: z.number().int().min(1).max(200).optional(),
+  })
+  .optional();
+
 const adjustStockSchema = z.object({
   commandId: commandIdSchema,
   productId: z.string().trim().min(1, "productId es obligatorio"),
@@ -233,6 +240,15 @@ export const catalogRouter = router({
 
     stockList: roleQuery(categoryReadRoles, emptySchema, ({ ctx }) =>
       inventarioService.listStock(ctx.db.connection),
+    ),
+
+    // Kardex del ledger v2 (misma fuente que descuenta la venta y escribe el
+    // ajuste). Solo admin: trae motivos y empleado de cada movimiento.
+    movements: adminQuery(movementsListSchema, ({ ctx, input }) =>
+      inventarioService.listMovements(ctx.db.connection, {
+        productId: input?.productId,
+        limit: input?.limit ?? 50,
+      }),
     ),
 
     create: adminMutation(productCreateSchema, ({ ctx, input }) =>

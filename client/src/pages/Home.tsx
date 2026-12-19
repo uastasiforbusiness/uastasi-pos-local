@@ -133,7 +133,7 @@ export default function Home() {
         );
       case "inventory":
         return (
-          <InventoryView snapshot={snapshot} notify={notify} refreshSnapshot={refreshSnapshot} />
+          <InventoryView notify={notify} />
         );
       case "staff":
         return <StaffView notify={notify} />;

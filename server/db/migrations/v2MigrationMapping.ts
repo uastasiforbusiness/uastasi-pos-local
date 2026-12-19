@@ -193,7 +193,6 @@ export function verifyMigratedData(db: SqliteDb, state: LegacyState): void {
     delivery: state.counters.delivery,
     sale: state.counters.sale,
     shift: state.counters.shift,
-    event: 0,
   };
   for (const [name, expected] of Object.entries(expectedSequences)) {
     const row = db.prepare("SELECT value FROM sequences WHERE name = ?").get(name) as
@@ -204,6 +203,20 @@ export function verifyMigratedData(db: SqliteDb, state: LegacyState): void {
         `Verificación de secuencia ${name} falló: SQLite=${row ? Number(row.value) : "ausente"}, blob=${expected}.`,
       );
     }
+  }
+  // La secuencia de eventos nunca retrocede: si ya se emitieron eventos antes
+  // de migrar (outbox con seq), reutilizar esos seq haría que las pantallas
+  // descarten avisos nuevos por dedupe. Debe quedar >= máximo del outbox.
+  const eventRow = db.prepare("SELECT value FROM sequences WHERE name = 'event'").get() as
+    | { value: number }
+    | undefined;
+  const outboxRow = db
+    .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_outbox")
+    .get() as { max_seq: number };
+  if (!eventRow || Number(eventRow.value) < Number(outboxRow.max_seq)) {
+    throw new Error(
+      `Verificación de secuencia event falló: SQLite=${eventRow ? Number(eventRow.value) : "ausente"}, outbox=${Number(outboxRow.max_seq)}.`,
+    );
   }
 }
 
@@ -857,12 +870,21 @@ export class LegacyV2Mapper {
   }
 
   private mapSequences(): void {
+    // `event` se preserva: antes de migrar ya pudieron emitirse eventos con
+    // seq en el outbox (p. ej. setup). Resetearla a 0 reutiliza seq y las
+    // pantallas descartan los avisos nuevos por dedupe (KDS/inventario en vivo).
+    const currentEvent = this.db
+      .prepare("SELECT value FROM sequences WHERE name = 'event'")
+      .get() as { value: number } | undefined;
+    const outbox = this.db
+      .prepare("SELECT COALESCE(MAX(seq), 0) AS max_seq FROM event_outbox")
+      .get() as { max_seq: number };
     const values: Record<"order" | "delivery" | "sale" | "shift" | "event", number> = {
       order: this.state.counters.order,
       delivery: this.state.counters.delivery,
       sale: this.state.counters.sale,
       shift: this.state.counters.shift,
-      event: 0,
+      event: Math.max(Number(currentEvent?.value ?? 0), Number(outbox.max_seq)),
     };
     for (const [name, value] of Object.entries(values)) {
       this.db

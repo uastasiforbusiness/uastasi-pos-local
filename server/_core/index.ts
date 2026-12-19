@@ -12,6 +12,7 @@ import { RespaldosEvents, RespaldosEventEmitter } from "../modules/respaldos/eve
 import { subscribeConfiguracionEvents } from "../modules/configuracion/events";
 import { subscribeMesasEvents } from "../modules/mesas/events";
 import { subscribeComandasEvents } from "../modules/comandas/events";
+import { reconcileEventSequence } from "../modules/tiempo-real/service";
 import { startAutomaticBackupScheduler } from "../modules/respaldos/service";
 import { createPinLoginHandler } from "../pos/authHttp";
 import {
@@ -35,6 +36,8 @@ export async function startServer() {
   const app = express();
   const posStore = new LocalPosStore();
   posStore.initialize();
+  // La secuencia de eventos nunca debe reutilizar seq ya emitidos (outbox).
+  reconcileEventSequence(posStore.getDatabaseClient().connection);
   // Worker ESC/POS de fondo sobre la misma conexión SQLite y bus de eventos que el POS.
   getPrintRuntime(posStore.getDatabaseClient(), { events: posStore.getPrintEvents() });
   const nodeEnv = process.env.NODE_ENV ?? "development";

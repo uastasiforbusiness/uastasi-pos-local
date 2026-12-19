@@ -4,36 +4,34 @@ import { formatMoney, roundHalfUp, sumCents } from "@shared/money";
 import { Metric, SectionIntro } from "@/components/pos/Primitives";
 import { newCommandId } from "@/lib/commandId";
 import { formatDateTime } from "@/lib/posFormat";
-import {
-  inventoryMovementsFromSnapshot,
-  snapshotProducts,
-  type PosSnapshot,
-} from "@/lib/posSnapshot";
 import { trpc } from "@/lib/trpc";
 
 export default function InventoryView({
-  snapshot,
   notify,
-  refreshSnapshot,
 }: {
-  snapshot: PosSnapshot | null;
   notify: (message: string) => void;
-  refreshSnapshot: () => void;
 }) {
   const productsQuery = trpc.catalog.products.list.useQuery(
     { includeInactive: false },
+    { retry: false },
+  );
+  // Stock y kardex salen del ledger v2 de Inventario: es la misma fuente que
+  // descuenta la comanda y donde escribe el ajuste manual. El snapshot legacy
+  // ya no se actualiza con esos movimientos y mostraba stock viejo.
+  const stockQuery = trpc.catalog.products.stockList.useQuery({}, { retry: false });
+  const movementsQuery = trpc.catalog.products.movements.useQuery(
+    { limit: 50 },
     { retry: false },
   );
   const adjustStock = trpc.catalog.products.adjustStock.useMutation();
   const utils = trpc.useUtils();
 
   const products = useMemo(() => productsQuery.data ?? [], [productsQuery.data]);
-  const stockRows = useMemo(() => snapshotProducts(snapshot), [snapshot]);
   const stockById = useMemo(
-    () => new Map(stockRows.map(product => [product.id, product.stock])),
-    [stockRows],
+    () => new Map((stockQuery.data ?? []).map(row => [row.productId, row.stock])),
+    [stockQuery.data],
   );
-  const movements = useMemo(() => inventoryMovementsFromSnapshot(snapshot), [snapshot]);
+  const movements = useMemo(() => movementsQuery.data ?? [], [movementsQuery.data]);
 
   const [productId, setProductId] = useState("");
   const [qty, setQty] = useState("");
@@ -72,7 +70,6 @@ export default function InventoryView({
       setQty("");
       setReason("");
       await utils.invalidate();
-      refreshSnapshot();
       notify("Inventario actualizado.");
     } catch (cause) {
       notify(cause instanceof Error ? cause.message : "No se pudo actualizar el inventario.");

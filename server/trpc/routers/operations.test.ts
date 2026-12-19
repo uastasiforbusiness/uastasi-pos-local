@@ -116,6 +116,22 @@ describe("routers tRPC de operación (F2-10)", () => {
       }),
     ).toEqual({ resultingStock: 8 });
 
+    // La pantalla de Inventario lee stock y kardex de esta misma fuente v2:
+    // el ajuste debe reflejarse en ambas consultas, no en el snapshot legacy.
+    expect(await caller.catalog.products.stockList({})).toContainEqual({
+      productId: ingredient.id,
+      stock: 8,
+    });
+    const kardex = await caller.catalog.products.movements({ productId: ingredient.id });
+    expect(kardex.map(movement => [movement.qty, movement.resultingStock, movement.reason])).toEqual([
+      [-2, 8, "Merma"],
+      [10, 10, "Entrada de proveedor"],
+    ]);
+    // El kardex trae motivos y empleado: solo admin.
+    await expect(
+      callerFor(client, CASHIER).catalog.products.movements({}),
+    ).rejects.toMatchObject({ code: "FORBIDDEN" });
+
     const updated = await caller.catalog.products.update({
       commandId: "cmd-prod-update",
       id: product.id,
