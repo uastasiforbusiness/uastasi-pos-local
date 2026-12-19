@@ -18,6 +18,7 @@ import { reportsRouter } from "./trpc/routers/reports";
 import { networkRouter } from "./trpc/routers/network";
 import { backupsRouter } from "./trpc/routers/backups";
 import { catalogRouter } from "./trpc/routers/catalog";
+import { posRouter } from "./trpc/routers/pos";
 import { ordersRouter } from "./trpc/routers/orders";
 import { salesRouter } from "./trpc/routers/sales";
 import { cashRouter } from "./trpc/routers/cash";
@@ -50,6 +51,7 @@ export const appRouter = router({
   sales: salesRouter,
   cash: cashRouter,
   kds: kdsRouter,
+  pos: posRouter,
 });
 
 export type AppRouter = typeof appRouter;

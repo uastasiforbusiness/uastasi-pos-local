@@ -92,7 +92,6 @@ export default function Home() {
       case "pos":
         return (
           <PosView
-            snapshot={snapshot}
             notify={notify}
             initialTableId={posTableId}
             onTableChange={setPosTableId}

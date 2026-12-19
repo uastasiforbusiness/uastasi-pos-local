@@ -14,33 +14,46 @@ import { formatMoney, sumCents, taxCents } from "@shared/money";
 import type { OrderOrigin, PaymentMethod } from "@shared/types";
 import { newCommandId } from "@/lib/commandId";
 import { PAYMENT_LABELS } from "@/lib/posFormat";
-import {
-  sellableProducts,
-  snapshotDeliveryFeeCents,
-  snapshotSettings,
-  snapshotTaxRatePct,
-  type PosSnapshot,
-  type PosProductView,
-} from "@/lib/posSnapshot";
+import type { PosProductView } from "@/lib/posSnapshot";
 import { trpc } from "@/lib/trpc";
 
 type CartLine = { product: PosProductView; qty: number };
 
 export default function PosView({
-  snapshot,
   notify,
   initialTableId,
   onTableChange,
 }: {
-  snapshot: PosSnapshot | null;
   notify: (message: string) => void;
   initialTableId?: string | null;
   onTableChange?: (tableId: string | null) => void;
 }) {
-  const settings = snapshotSettings(snapshot);
-  const taxRatePct = snapshotTaxRatePct(snapshot);
-  const deliveryFeeCents = snapshotDeliveryFeeCents(snapshot);
-  const products = useMemo(() => sellableProducts(snapshot), [snapshot]);
+  const operational = trpc.pos.operational.useQuery(undefined, {
+    retry: false,
+    // El catálogo/stock/settings se leen de v2; se refresca para que un producto
+    // nuevo en Catálogo aparezca en la estación sin recargar (LAN: 30 s).
+    refetchInterval: 30_000,
+  });
+  const settings =
+    operational.data?.features ?? {
+      tables: false,
+      delivery: false,
+      pickup: false,
+      kitchenStation: false,
+      barStation: false,
+    };
+  const taxRatePct = operational.data?.taxRatePct ?? 0;
+  const deliveryFeeCents = operational.data?.deliveryFeeCents ?? 0;
+  const products = useMemo(
+    () =>
+      (operational.data?.products ?? []).filter(
+        product =>
+          product.active &&
+          product.sellable &&
+          (!product.trackStock || product.stock > 0),
+      ),
+    [operational.data],
+  );
   const tablesQuery = trpc.tables.tables.list.useQuery({ activeOnly: true }, { retry: false });
   const tables = tablesQuery.data ?? [];
   const createOrder = trpc.orders.create.useMutation();
@@ -72,6 +85,23 @@ export default function PosView({
       product.name.toLowerCase().includes(search.toLowerCase()),
   );
 
+  if (operational.isLoading) {
+    return (
+      <div className="pos-workspace">
+        <div className="empty-note">Cargando catálogo...</div>
+      </div>
+    );
+  }
+  if (operational.isError) {
+    return (
+      <div className="pos-workspace">
+        <div className="empty-note">
+          No se pudo cargar el catálogo. Recarga la página.
+        </div>
+      </div>
+    );
+  }
+
   const subtotalCents = sumCents([
     ...cart.map(line => line.product.priceCents * line.qty),
     ...(mode === "delivery" ? [deliveryFeeCents] : []),
@@ -82,9 +112,9 @@ export default function PosView({
   const orderModes = (
     [
       ["direct", "Mostrador", true],
-      ["table", "Mesa", settings.features.tables],
-      ["delivery", "Delivery", settings.features.delivery],
-      ["pickup", "Retiro", settings.features.pickup],
+      ["table", "Mesa", settings.tables],
+      ["delivery", "Delivery", settings.delivery],
+      ["pickup", "Retiro", settings.pickup],
     ] as const
   ).filter(([, , enabled]) => enabled);
 
@@ -301,7 +331,7 @@ export default function PosView({
           value={note}
           onChange={event => setNote(event.target.value)}
           placeholder={
-            settings.features.barStation ? "Nota general para cocina o bar" : "Nota general para cocina"
+            settings.barStation ? "Nota general para cocina o bar" : "Nota general para cocina"
           }
         />
         {mode === "direct" && (

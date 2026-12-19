@@ -4,13 +4,13 @@ Este documento describe el código del repositorio. Las reglas objetivo están e
 
 ## 1. Resumen
 
-El servidor local comparte una base SQLite entre la operación, la configuración y la cola de impresión. El esquema relacional v2 existe y puede recibir datos migrados. El flujo operativo principal todavía lee y escribe `pos_state`. El esquema v2 y el flujo legado conviven: no se ha completado el cambio de fuente de verdad.
+El servidor local comparte una base SQLite entre la operación, la configuración y la cola de impresión. El esquema relacional v2 es la fuente de operación: POS, Inventario, Catálogo, Mesas y KDS leen de v2. El blob `pos_state` se conserva como espejo legacy para la migración v1→v2, el rollback y el transporte de snapshots incrementales; no se usa como fuente de catálogo, stock ni settings en las pantallas.
 
 ## 2. Módulos y puntos de entrada
 
 | Área | Código activo | Qué falta |
 |---|---|---|
-| POS, comandas, mesas y reparto | `server/pos/store.ts`, `server/pos/socketServer.ts`, `client/src/pages/{Pos,Tables,Kds,Delivery,Cash,Catalog,Inventory,Staff,Reports}/` y `client/src/pages/Home.tsx` (shell) | Completar la migración del store legado a los módulos v2 en la operación server-side; la UI ya está separada por dominio y consume tRPC + snapshot/eventos incrementales. |
+| POS, comandas, mesas y reparto | `server/trpc/posOperational.ts` + `server/trpc/routers/pos.ts` (proyección del POS), `server/modules/{comandas,catalogo,inventario,mesas}/`, `server/pos/socketServer.ts`, `client/src/pages/{Pos,Tables,Kds,Delivery,Cash,Catalog,Inventory,Staff,Reports}/` y `client/src/pages/Home.tsx` (shell) | Lectura operativa de catálogo/stock/settings en v2 (F2-11 follow-up, §3.4). Pendiente: eliminar las escrituras legacy del store y el snapshot como transporte operativo, y cerrar F2-07 (idempotencia fuera de tRPC). |
 | Catálogo, inventario, ventas, caja y personal | `LocalPosStore`. `shared/money.ts` aporta conversión y redondeo. | Los módulos `catalogo`, `inventario`, `ventas`, `caja` y `personal` aún no tienen servicios operativos propios. |
 | Configuración | `server/modules/configuracion/` administra settings, perfiles, flags, impresoras y rutas. `client/src/pages/Settings/` organiza 15 secciones. Desde F3-08 la sección 2 (`perfil`) está conectada a `business.profile.state/validate/configure`, con overrides La Recaída y coherencia en servidor. Desde F4-02 la sección 6 (`catálogo`) está conectada por `useTrpcCatalogAdapter` con precios/costos en pesos y stock de solo lectura. Desde F4-01 la sección 4 (`mesas y zonas`) está conectada por `useTrpcTablesAdapter` con orden/activa de zonas, X/Y numéricos, bloqueo de zona con mesas activas y detalle de comandas al bloquear una baja. Desde F4-05 las 15 secciones tienen adaptadores tRPC reales: negocio, personal, delivery, pagos/cajón, seguridad/sesiones, caja, auditoría, reportes, red/health/estaciones y respaldos/restore. | Pendiente verificación manual en Windows/navegador (`docs/architecture-local.md` §2.1); F4-03 permanece abierto como ticket aunque sus endpoints ya alimentan Settings. |
 | Acceso y auditoría | `server/modules/acceso/service.ts` define la matriz de roles. `server/middlewares/permissions.ts` aplica esa matriz. `server/modules/auditoria/` escribe `audit_log`. | El store conserva controles propios por rol y un historial de auditoría en el blob; desde F3-01 las sesiones se persisten en `sessions` (hash SHA-256, idle por rol) y el job emite `auth:expired`. |
@@ -37,6 +37,13 @@ El servidor local comparte una base SQLite entre la operación, la configuració
 - El ajuste aditivo compensa la diferencia entre el stock del blob y la suma del historial. Se deduplica por producto, tipo `adjustment` y motivo de conciliación, con ID determinista.
 - `scripts/remigrate-v2.mjs` no escribe si coincide el hash ya migrado. Exige `--force` para `diverged` y `not_ready`. Antes de limpiar tablas, crea y verifica una copia `.bak`. La prueba automatizada verifica que repetir la operación no duplica stock ni pagos. Consulta el procedimiento en [esquema-v2.md §3.1](esquema-v2.md#31-protocolo-de-transición-divergencia-v1v2).
 
+### 3.4 Fuente operativa v2 y siembra en activación (F2-11 follow-up, 19 dic 2026)
+
+- `server/trpc/posOperational.ts` + `server/trpc/routers/pos.ts` (`pos.operational`) construyen la proyección del POS: productos vendibles con stock del ledger, categorías, flags del perfil, `tax.iva_rate` y el fee de la zona `dz-general`. Lee solo v2. `client/src/pages/Pos` consume ese procedimiento y ya no toma productos ni settings del snapshot legacy.
+- `server/db/migrations/legacyBaseline.ts` siembra en v2, sólo si el blob es la instalación sin activar (`setupCompleted: false`) y las colecciones objetivo están vacías: categorías, productos (con recetas y movimientos de stock inicial), zonas y mesas. Es idempotente y corre en la misma transacción que la finalización del onboarding (`business.onboarding.complete` → `completeOnboardingWithLegacyBaseline`), antes de validar los pasos 4 y 5. No toca settings, personal ni pagos ya configurados.
+- Pruebas: `server/trpc/posOperational.test.ts` (producto nuevo de Catálogo visible con su stock y ausente del blob) y `server/modules/acceptance-f2-legacy-baseline.test.ts` (fresco → completar onboarding → primera comanda en el mismo arranque).
+- Límite: el blob sigue siendo el espejo legacy para migración/rollback y para el transporte de snapshots incrementales. Las escrituras del store legacy y F2-07 quedan como deuda. Las pantallas no deben leer `pos_state` para catálogo, stock ni settings.
+
 ## 4. Impresión (F1, F2-13)
 
 Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configuración y a la cola. El worker ESC/POS serializa los envíos por IP y reintenta los trabajos fallidos. El encoder contiene tablas de bytes para CP850, PC858 y WPC1252. Las pruebas comprueban acentos, `ñ` y el euro donde corresponde. `health.ts` valida los bits fijos de las respuestas DLE EOT antes de interpretar el estado. Las pruebas usan respuestas simuladas, no impresoras físicas en el piloto.
@@ -50,14 +57,14 @@ Los routers `printers`, `printerRoutes` y `printJobs` dan acceso a la configurac
 
 ## 6. Verificación
 
-Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F3-09; F4-02 actualizó la línea base a 58 archivos / 562 pruebas, F4-01 a 59 archivos / 573 pruebas, F4-05 a 60 archivos / 591 pruebas, F4-04 a 61 archivos / 605 pruebas y F4-06 parte A a 62 archivos / 614 pruebas el 18 dic 2026:
+Línea base real medida el 18 dic 2026 en Linux (Node 24.23) al cerrar F3-09; F4-02 actualizó la línea base a 58 archivos / 562 pruebas, F4-01 a 59 archivos / 573 pruebas, F4-05 a 60 archivos / 591 pruebas, F4-04 a 61 archivos / 605 pruebas y F4-06 parte A a 62 archivos / 614 pruebas el 18 dic 2026; F2-11 follow-up sube la línea a 64 archivos / 622 pruebas el 19 dic 2026:
 
 | Comando | Resultado en Linux |
 |---|---|
 | `pnpm check` (`tsc --noEmit`) | Verde |
-| `pnpm test` (`vitest run`) | **62 archivos y 614 pruebas verdes**, duración **50.83 s** (18 dic 2026, F4-06 parte A, incluye `server/modules/f4-06-go-live.test.ts` 9/9). Línea base previa F4-04: 61 archivos / 605 pruebas, 43.72 s. |
+| `pnpm test` (`vitest run`) | **64 archivos y 622 pruebas verdes**, duración **114.36 s** (19 dic 2026, F2-11 follow-up; incluye `server/trpc/posOperational.test.ts` y `server/modules/acceptance-f2-legacy-baseline.test.ts`). Línea base previa F4-06: 62 archivos / 614 pruebas, 50.83 s. |
 | `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` | 11/11 verdes (1.74 s): P-01, P-02, P-05, P-08, P-10, P-11, P-12, P-13, P-21, P-22, P-24. |
-| `pnpm build` (`vite build && esbuild`) | Verde (1926 módulos; Vite 3.70 s; `dist/index.js` 630.2 kB; aviso de chunk >500 kB, no bloqueante). |
+| `pnpm build` (`vite build && esbuild`) | Verde (1927 módulos; Vite 4.24 s; `dist/index.js` 682.7 kB; aviso de chunk >500 kB, no bloqueante). |
 | `pnpm exec vitest run --coverage` | Verde (F3-11, medido con 56 archivos / 545 pruebas): **88.39 % líneas** y **76.2 % ramas** en el conjunto crítico configurado en `vitest.config.ts` (`@vitest/coverage-v8@2.1.9`). |
 | `pnpm exec vitest run server/modules/acceptance-f3.test.ts` | 2/2 verdes (2.51 s): P-07 KDS reconecta con watermark y P-28 rate limit de PIN. |
 | `pnpm desktop:check` | Verde (`node --check desktop/main.cjs`, 18 dic 2026). |
@@ -115,6 +122,8 @@ No hay plugins ni archivos de plantilla Manus en el código productivo. El manif
 ## 9. F2 cerrada (18 dic 2026)
 
 F2 — Datos v2 y modularización queda cerrada con la aceptación de F2-11 y deuda documentada. No se cambió lógica de negocio en el cierre: solo se añadió `server/modules/acceptance-f2.test.ts` (11 escenarios) y documentación.
+
+Seguimiento F2-11 (19 dic 2026): se cerró la lectura operativa del POS en v2 y la siembra del baseline en la activación (§3.4), con dos pruebas nuevas. Queda como deuda la eliminación de las escrituras legacy del store y del snapshot como transporte operativo, y F2-07.
 
 **Evidencia:** `pnpm check` verde; `pnpm test` 45 archivos / 438 pruebas verdes (28.22 s); `pnpm build` verde; `./node_modules/.bin/vitest run server/modules/acceptance-f2.test.ts` 11/11 verdes (1.74 s). `todo.md` y `docs/plan-implementacion-ia.md` sincronizados: F2-11 `[x]`; F2-01..F2-06, F2-08..F2-18 `[x]`; F2-07 queda `[ ]` parcial con nota justificada.
 

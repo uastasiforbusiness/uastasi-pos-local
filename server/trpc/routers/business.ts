@@ -5,10 +5,29 @@
 
 import { z } from "zod";
 import * as configuracionService from "../../modules/configuracion/service";
+import { seedMissingLegacyBaseline } from "../../db/migrations/legacyBaseline";
 import { adminMutation, adminQuery, router } from "../trpc";
 import { commandIdSchema, mutationContext, runMutation } from "./helpers";
 
 const emptySchema = z.object({}).optional();
+
+/**
+ * Completa el onboarding garantizando que una instalación fresca tenga el
+ * catálogo/topología legacy sembrado en v2 antes de validar los pasos 4 y 5.
+ * Se ejecuta en la misma transacción; si falla, no se completa.
+ */
+export function completeOnboardingWithLegacyBaseline(
+  tx: Parameters<typeof configuracionService.completeOnboarding>[0],
+  context: Parameters<typeof configuracionService.completeOnboarding>[1],
+): ReturnType<typeof configuracionService.completeOnboarding> {
+  seedMissingLegacyBaseline(tx.connection, {
+    actorId: context.actorId,
+    actorName: context.actorName,
+    commandId: context.commandId ?? undefined,
+    updatedAt: new Date().toISOString(),
+  });
+  return configuracionService.completeOnboarding(tx, context);
+}
 
 const updateBusinessSchema = z
   .object({
@@ -219,7 +238,7 @@ export const businessRouter = router({
         input,
         { module: "settings", entity: "onboarding", entityId: "complete" },
         tx =>
-          configuracionService.completeOnboarding(
+          completeOnboardingWithLegacyBaseline(
             tx,
             mutationContext(ctx, input.commandId),
           ),
