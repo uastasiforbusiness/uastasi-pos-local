@@ -760,6 +760,9 @@ describe("aceptación F2 (F2-11)", () => {
     const client = createClient();
     const employee = createAdmin(client);
     const ctx = actorContexts(employee, "cmd-p21", "caja-1");
+    client.withTransaction(tx =>
+      openShift(tx, ctx.caja, { openingFloatCents: 0 }),
+    );
     const { product } = seedCatalog(client, { priceCents: 27_000 });
 
     // Tasa explícita 16 % antes de crear la primera comanda.

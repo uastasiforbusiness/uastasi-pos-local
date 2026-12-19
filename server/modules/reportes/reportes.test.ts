@@ -164,6 +164,13 @@ describe("módulo Reportes (F2-06)", () => {
         { employeeId: employee.id, at: T3 },
       ),
     );
+    client.withTransaction(tx =>
+      openShift(
+        tx,
+        { actorId: employee.id, actorName: employee.name, updatedAt: T0, commandId: "cmd-shift-1" },
+        { openingFloatCents: 0 },
+      ),
+    );
     seedSale(client, employee, product.id);
 
     const report = fullReport(client);
@@ -193,6 +200,13 @@ describe("módulo Reportes (F2-06)", () => {
   it("es solo lectura: no modifica tablas, auditoría ni contadores", () => {
     const client = createClient();
     const { employee, product } = seedBase(client);
+    client.withTransaction(tx =>
+      openShift(
+        tx,
+        { actorId: employee.id, actorName: employee.name, updatedAt: T0, commandId: "cmd-shift-readonly" },
+        { openingFloatCents: 0 },
+      ),
+    );
     seedSale(client, employee, product.id);
 
     const snapshot = () => ({
@@ -245,6 +259,13 @@ describe("módulo Reportes (F2-06)", () => {
         tx,
         { ...shiftContext, updatedAt: T3, commandId: "cmd-close-shift" },
         { countedCashCents: 0 },
+      ),
+    );
+    client.withTransaction(tx =>
+      openShift(
+        tx,
+        { ...shiftContext, updatedAt: T4, commandId: "cmd-open-shift-2" },
+        { openingFloatCents: 0 },
       ),
     );
     seedSale(client, employee, product.id, { at: T4, paymentMethod: "card" });

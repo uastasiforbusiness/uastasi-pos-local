@@ -316,7 +316,7 @@ Toda respuesta de error de negocio usa `{ code, message, field? }`. El `message`
 | `INVALID_INPUT` | Fallo de validación Zod |
 | `PERMISSION_DENIED` | Rol sin permiso |
 | `NOT_FOUND` | Entidad inexistente |
-| `CONFLICT` | Conflicto de unicidad (SKU, número de mesa) o `commandId` reutilizado con payload distinto (auditado) |
+| `CONFLICT` | Conflicto de unicidad (SKU, número de mesa), cobro sin turno de caja abierto o `commandId` reutilizado con payload distinto (auditado) |
 | `PENDING_ORDERS_EXIST` | Cambio bloqueado por comandas pendientes |
 | `STATION_IN_USE` | Desactivar estación con comandas activas |
 | `MISSING_PRINTER` | Categoría/estación sin impresora o cocina sin impresora |
@@ -424,6 +424,7 @@ received/preparing/ready → cancelled
 - **RN-PAG-06**: Ningún dato de tarjeta entra a la base, logs ni respaldos (scope PCI minimizado, §11.3).
 - **RN-PAG-07**: `cash_assigned_cents` es lo que cubre la venta y `cash_tendered_cents` es lo que el cliente entrega físicamente; el vuelto es `cash_tendered_cents − cash_assigned_cents` (≥ 0) y se persiste en `sales`. Si no se captura el entregado, se asume pago exacto (`tendered = assigned`).
 - **RN-PAG-08**: El cobro se valida **antes** de mutar orden, delivery, venta, stock o caja: desglose que suma exacto en centavos, métodos de pago activos, importes positivos y efectivo entregado ≥ efectivo asignado. Si falla, el estado queda intacto y el cliente puede reintentar con otro desglose sin recargar el estado.
+- **RN-PAG-09**: **Cobrar exige un turno de caja abierto.** Sin turno, la venta se rechaza con `CONFLICT` antes de mutar órdenes, venta, pagos, stock o caja. Toda venta queda ligada a su `shift_id`.
 
 ### 6.8 Personal y asistencia 🟡
 
@@ -748,7 +749,8 @@ El desglose atómico de F0..F4 en tickets está en `docs/plan-implementacion-ia.
 | 1.14 | 18 dic 2026 | F3-07: Electron endurecido (watchdog en utilityProcess con reinicio/fatal tras 3 fallos, `setWindowOpenHandler`, guardas de navegación, CSP estricta, sandbox/preload seguro, validación IPC, fuses), HTTPS local opcional (`settings.https.enabled=false`, puerto 3443, certificado autofirmado con SAN y fallback HTTP con warning) y pruebas P-03/P-05/P-09 de reinicio y corte abrupto; `RN-ELE-01/02` y §11.2/§11.4 actualizadas |
 | 1.13 | 18 dic 2026 | F3-08: perfil y feature flags con coherencia antes de guardar (impresoras, comandas pendientes y estaciones en uso), override La Recaída `bar` con cocina y barra activas, `PENDING_ORDERS_EXIST` al cambiar de perfil con comandas (`P-17`), redirección runtime de estaciones y `expo.enabled`/`expo_ticket`, payloads de eventos `profile:changed { from, to, actor_id }` y `featureFlags:updated { flags_diff, actor_id }` por Socket.io a Admin/Caja/Mesero/Cocina; `RN-CFG-03` actualizada |
 | 1.12 | 18 dic 2026 | F3-06: retención de auditoría ≥365 (`RETENTION_BELOW_MINIMUM`, P-26), exportación CSV filtrada sin secretos (P-30), visor paginado, señales de fraude con umbrales y referencias a `audit_log`, estructura `archive/audit-YYYYMM.jsonl` (job F3-06b post-piloto); `RN-AUD-02/03` actualizadas |
+| 1.15 | 19 dic 2026 | `RN-PAG-09`: el cobro exige un turno de caja abierto (`CONFLICT` sin turno) y toda venta queda ligada a su `shift_id`; se elimina el caso de venta sin turno |
 
 ---
 
-*Fin del documento v1.14. Toda modificación se versiona aquí antes de tocarse el código.*
+*Fin del documento v1.15. Toda modificación se versiona aquí antes de tocarse el código.*

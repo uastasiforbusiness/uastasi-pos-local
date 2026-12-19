@@ -333,7 +333,8 @@ describe("F4-04 — reportes por turno, CSV y fraude", () => {
     const shift = open(client, CASHIER_1, T0, 10_000);
     sell(client, CASHIER_1, product.id, { at: T1, qty: 2, paymentMethod: "cash" });
     close(client, CASHIER_1, T2, 33_200);
-    // Venta posterior al cierre y sin turno abierto: no pertenece al turno.
+    // Venta posterior al cierre, en un turno nuevo: no pertenece al turno anterior.
+    open(client, CASHIER_1, T3, 0);
     sell(client, CASHIER_1, product.id, { at: T3, qty: 1, paymentMethod: "cash" });
 
     const admin = callerFor(client);

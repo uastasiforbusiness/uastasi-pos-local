@@ -22,6 +22,7 @@ import {
   saveProduct,
   type CatalogoMutationContext,
 } from "./catalogo/service";
+import { openShift } from "./caja/service";
 import { createOrder, listOrders, type ComandasMutationContext } from "./comandas/service";
 import {
   configureProfile,
@@ -380,6 +381,7 @@ describe("F4-06 — checklist técnico de go-live (parte A)", () => {
         value: 16,
       }),
     );
+    client.withTransaction(tx => openShift(tx, VENTAS_CONTEXT, { openingFloatCents: 0 }));
 
     const firstOrder = client.withTransaction(tx =>
       createOrder(

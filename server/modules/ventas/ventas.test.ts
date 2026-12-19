@@ -40,7 +40,7 @@ const SALE_CONTEXT: VentasMutationContext = {
 
 const clients: PosDbClient[] = [];
 
-function createClient(): PosDbClient {
+function createClient(withOpenShift = true): PosDbClient {
   const client = openDatabase(":memory:");
   applyCoreSchema(client.connection);
   client.connection
@@ -50,6 +50,9 @@ function createClient(): PosDbClient {
     )
     .run(TS, TS);
   clients.push(client);
+  if (withOpenShift) {
+    client.withTransaction(tx => openShift(tx, SALE_CONTEXT, { openingFloatCents: 1_000 }));
+  }
   return client;
 }
 
@@ -441,7 +444,6 @@ describe("validación de cobro y vuelto (F2-17)", () => {
         { productId: product.id, qty: 5, reason: "Carga inicial" },
       ),
     );
-    client.withTransaction(tx => openShift(tx, SALE_CONTEXT, { openingFloatCents: 1_000 }));
     const stockBefore = getStock(client.connection, product.id);
     const movementsBefore = client.connection
       .prepare("SELECT COUNT(*) AS count FROM cash_movements")
@@ -473,5 +475,18 @@ describe("validación de cobro y vuelto (F2-17)", () => {
       .prepare("SELECT COUNT(*) AS count FROM cash_movements")
       .get() as { count: number };
     expect(movementsAfter.count).toBe(movementsBefore.count);
+  });
+
+  it("rechaza el cobro sin turno abierto y no muta la orden", () => {
+    const client = createClient(false);
+    const { orderIds } = setupOrder(client);
+
+    expect(() =>
+      client.withTransaction(tx =>
+        registerSale(tx, SALE_CONTEXT, { orderIds, paymentMethod: "cash" }),
+      ),
+    ).toThrowError(/CONFLICT/);
+    expect(getOrder(client.connection, orderIds[0]!)?.paymentStatus).toBe("unpaid");
+    expect(listSales(client.connection)).toHaveLength(0);
   });
 });

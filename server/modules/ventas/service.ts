@@ -299,6 +299,10 @@ export function registerSale(
   if (!["cash", "card", "transfer", "mixed"].includes(method)) {
     throw new VentasError("INVALID_INPUT", `Método de pago desconocido: ${String(method)}`);
   }
+  const shift = getOpenShift(tx.connection);
+  if (!shift) {
+    throw new VentasError("CONFLICT", "Abre una caja antes de cobrar.");
+  }
 
   const orders = getOrdersForSale(tx.connection, input.orderIds);
   const items = orders.flatMap(order => order.items);
@@ -331,7 +335,7 @@ export function registerSale(
   const row: SaleRow = {
     id: randomUUID(),
     code: codeFor("VTA", repo.nextSequence("sale")),
-    shift_id: getOpenShift(tx.connection)?.id ?? null,
+    shift_id: shift.id,
     subtotal_cents: subtotalCents,
     tax_cents: taxCentsValue,
     total_cents: totalCents,
